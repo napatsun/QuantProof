@@ -7,22 +7,37 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
+from dotenv import dotenv_values
 from setup_env import setup_env
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"
 DATABASE_PORT, API_PORT, WEB_PORT = 5432, 8000, 3000
-WITH_ENV = ["uv", "run", "--no-sync", "--env-file", ".env"]
 SERVICES = {
     "API": [
-        *WITH_ENV,
         *("uvicorn", "app.main:create_app", "--factory", "--host", HOST, "--port", str(API_PORT)),
     ],
     # The host and port are set in apps/web/package.json.
-    "web": [*WITH_ENV, "pnpm", "--dir", "apps/web", "run", "dev"],
+    "web": ["pnpm", "--dir", "apps/web", "run", "dev"],
 }
+
+# The variables marked "web" in spec 02, section 9. The web process gets nothing else from .env.
+WEB_VARIABLES = (
+    "RUN_MODE",
+    "API_JWT_SECRET",
+    "AUTH_SECRET",
+    "AUTH_GITHUB_ID",
+    "AUTH_GITHUB_SECRET",
+    "OWNER_GITHUB_ID",
+    "NEXT_PUBLIC_API_URL",
+    "VISITOR_TICKET_SECRET",
+    "VISITOR_HASH_SECRET",
+)
+# What programs need from the shell to run at all.
+SYSTEM_VARIABLES = ("PATH", "HOME", "USER", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE")
 
 
 class DevError(Exception):
@@ -65,6 +80,14 @@ def start_database() -> None:
         raise DevError("Postgres did not become healthy. See: docker compose logs postgres")
 
 
+def service_environments(env_file: Path, shell: Mapping[str, str]) -> dict[str, dict[str, str]]:
+    """The environment of each service. Values in .env win over the shell, for both services."""
+    values = {k: v for k, v in dotenv_values(env_file, interpolate=False).items() if v is not None}
+    system = {name: shell[name] for name in SYSTEM_VARIABLES if name in shell}
+    web = {name: values[name] for name in WEB_VARIABLES if name in values}
+    return {"API": {**shell, **values}, "web": system | web}
+
+
 def stop(processes: dict[str, subprocess.Popen[bytes]]) -> None:
     """Stop every service with all of its child processes."""
     for sig, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
@@ -91,11 +114,14 @@ def run_services() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, request_stop)
 
+    environments = service_environments(ROOT / ".env", os.environ)
     processes: dict[str, subprocess.Popen[bytes]] = {}
     try:
         for name, command in SERVICES.items():
             # Own process group: Ctrl+C reaches only this script, which then stops both.
-            processes[name] = subprocess.Popen(command, start_new_session=True)
+            processes[name] = subprocess.Popen(
+                command, env=environments[name], start_new_session=True
+            )
         say(f"API: http://{HOST}:{API_PORT}  web: http://{HOST}:{WEB_PORT}  (Ctrl+C to stop)")
         while not stopping:
             for name, process in processes.items():

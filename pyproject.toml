@@ -20,6 +20,7 @@ dev = [
     "import-linter>=2.18",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
+    "python-dotenv>=1.2.4",
     "ruff>=0.17.8",
 ]
 
@@ -32,6 +33,7 @@ module-root = ""
 
 [tool.pytest]
 testpaths = ["apps/api/tests", "packages/quantproof/tests", "pipelines/tests", "scripts/tests"]
+pythonpath = ["scripts"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
 
 [tool.ruff]
