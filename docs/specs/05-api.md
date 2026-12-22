@@ -1,0 +1,306 @@
+# 05: API
+
+Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และฝั่งเว็บสร้าง client จากไฟล์นั้นใน CI
+
+## 1. สิทธิ์
+
+| สถานะ | วิธีระบุ | ข้อมูลที่เห็น |
+|---|---|---|
+| demo | ไม่มี token + header `X-Demo-Session` (UUID จากเบราว์เซอร์) owner ที่เปิดโหมดเดโมใช้แบบนี้ด้วย | จำลองเท่านั้น |
+| owner | `Authorization: Bearer <JWT>` | จริง ยกเว้น AI ตาม `AI_REAL_DATA_ENABLED` (08 ข้อ 5) |
+
+- Next.js route `GET /api/token` ตรวจ session แล้วออก JWT HS256 อายุ 10 นาที claims: `sub` (GitHub ID), `role=owner`, `iss`, `aud`, `exp`
+- API ตรวจลายเซ็น, `iss`, `aud`, `exp` แล้วตรวจสิทธิ์ว่า `role=owner` และ `sub == OWNER_GITHUB_ID`
+- **ใบผ่านผู้เยี่ยมชม (เฉพาะ `hosted`):** Next.js route `POST /api/visitor-ticket` ออก JWT HS256 อายุ 10 นาที ลงลายเซ็นด้วย `VISITOR_TICKET_SECRET` claims: `aud=visitor`, `vid`, `ai_region_ok`, `iss`, `exp` แล้วเบราว์เซอร์ส่งใน header `X-Visitor-Ticket` วิธีสร้างอยู่ใน 08 ข้อ 4 ใช้กับการสร้างงาน, Trade Check และ AI เท่านั้น ไม่ให้สิทธิ์ owner
+- **401 กับ 403:** ไม่มี token หรือ token ใช้ไม่ได้ = `401`, token ถูกต้องแต่ `role` ไม่ใช่ owner หรือ `sub` ไม่ตรง = `403 OWNER_ONLY`
+- token ผิดหรือหมดอายุตอบ `401` **ห้ามลดสิทธิ์เป็นเดโมเงียบๆ**
+
+## 2. รูปแบบ
+
+สำเร็จ:
+```json
+{
+  "data": {},
+  "meta": {
+    "source": "yfinance",
+    "as_of": "2026-12-21T21:00:00Z",
+    "freshness": "eod",
+    "is_demo": false,
+    "warnings": ["SURVIVORSHIP_BIAS", "DATA_CHANGED"]
+  }
+}
+```
+
+ผิดพลาด:
+```json
+{"error": {"code": "LIMIT_EXCEEDED", "message_key": "errors.limit",
+           "details": {"max_paths": 2000}, "request_id": "..."}}
+```
+
+- ผลตอบแทน, yield และน้ำหนักเป็นทศนิยม (`0.0125` = 1.25%) หน้าเว็บเป็นคนจัดรูปแบบ
+- ค่าว่างเป็น `null` ห้ามส่ง `NaN` หรือ `Infinity`
+- รายการยาวใช้ `limit` (สูงสุด 1000) และ `cursor`
+
+| HTTP | code |
+|---|---|
+| 400 | `BAD_REQUEST`, `CSV_INVALID` |
+| 401 / 403 | `UNAUTHENTICATED` / `OWNER_ONLY`, `AI_REGION_BLOCKED`, `AI_CONSENT_REQUIRED`, `AI_REAL_DATA_OFF` |
+| 404 | `NOT_FOUND` |
+| 409 | `CONFLICT` |
+| 413 | `FILE_TOO_LARGE` |
+| 422 | `VALIDATION`, `RF_REQUIRED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_DATA` |
+| 429 | `RATE_LIMITED`, `QUEUE_FULL`, `AI_VISITOR_LIMIT`, `AI_DAILY_QUOTA`, `AI_BUSY` |
+| 502 / 503 | `PROVIDER_ERROR` / `WARMING_UP`, `AI_DISABLED` |
+
+## 3. Endpoint
+
+D = เดโมใช้ได้ (ข้อมูลจำลอง), O = owner
+
+endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่านี้ ที่เหลือทำพร้อมฟีเจอร์ของตัวเอง:
+
+| เฟส | Endpoint |
+|---|---|
+| 1 | `/markets/heatmap`, `/instruments/search`, `/instruments/{id}`, `/instruments/{id}/prices`, `/strategies`, `/families`, `/backtests`, `/audits`, `/montecarlo`, `/tradecheck`, `/jobs` และหมวดระบบ |
+| 2 | `/pairs`, `/portfolio`, `/portfolios`, `/sharpe` |
+| 3 | `/markets` ที่เหลือ, `/commodities`, `/instruments/{id}/quote`, `/instruments/compare`, `/events`, `/watchlists`, `/alerts`, `/alert-events`, `/demo` |
+| 4 | `/ai`, `/news` |
+| 5 | `/forward` |
+
+### ตลาด
+| Method | Path | สิทธิ์ | หมายเหตุ |
+|---|---|---|---|
+| GET | `/markets/heatmap?universe=&period=1d` | D O | F-01 |
+| GET | `/markets/table?universe=&sort=&order=&filter=` | D O | F-02 |
+| POST | `/markets/{universe}/refresh` | O | รีเฟรชถ้าเก่ากว่า 15 นาที |
+| GET | `/markets/clock` | D O | F-03 เวลาตลาดเป็นข้อเท็จจริง แสดงจริงได้ทุกคน |
+| GET | `/markets/sentiment?kind=&days=` | D O | F-06 |
+| GET | `/commodities/thai-gold` | O | ราคาประกาศหรือประมาณ |
+
+### สินทรัพย์
+| Method | Path | สิทธิ์ | หมายเหตุ |
+|---|---|---|---|
+| GET | `/instruments/search?q=` | D O | |
+| GET | `/instruments/{id}` | D O | ข้อมูล + fundamentals |
+| GET | `/instruments/{id}/prices?from=&to=&indicators=ema50,rsi14` | D O | |
+| GET | `/instruments/{id}/quote` | O | |
+| GET | `/instruments/compare?ids=1,2,3&from=&rf_annual=` | D O | 2–5 ตัว |
+| GET | `/events?from=&to=&type=&watchlist=` | D O | F-09 |
+
+### Quant
+| Method | Path | สิทธิ์ | ตอบ |
+|---|---|---|---|
+| GET | `/strategies` | D O | รายชื่อ พารามิเตอร์ และขอบเขต |
+| GET | `/families` | D O | รายการพร้อมจำนวน trial ไม่รวมที่ซ่อน |
+| POST | `/families` | D O | สร้างสมมติฐาน |
+| GET | `/backtests?family_id=` | D O | รายการย่อ ใหม่สุดก่อน ไม่ส่ง `equity` |
+| POST | `/backtests` | D O | 202 job |
+| POST | `/backtests/preview` | D O | ตอบทันที ไม่เขียนข้อมูลและไม่สร้างงาน (ข้อ 5) |
+| GET | `/backtests/{id}` | D O | |
+| POST | `/backtests/{id}/walk-forward` | D O | 202 job (07 ข้อ 5.1) |
+| POST | `/backtests/{id}/sensitivity` | D O | 202 job (07 ข้อ 5.2) |
+| POST | `/backtests/{id}/audit` | D O | 202 job |
+| GET | `/audits?backtest_id=` | D O | ผลตรวจของ run นั้น ใหม่สุดก่อน |
+| GET | `/audits/{id}` | D O | |
+| POST | `/montecarlo/{kind}` | D O | 202 job `kind`: `bootstrap`, `permutation`, `cost_stress`, `synthetic`, `price` |
+| POST | `/pairs/analyze` | D O | 202 job |
+| GET | `/pairs/scan?universe=` | D O | ผลที่คำนวณไว้ |
+| POST | `/portfolio/analyze` | D O | น้ำหนักที่กำหนดเอง |
+| POST | `/portfolio/optimize` | D O | 202 job |
+| GET | `/sharpe?scope=&window=&rf_annual=` | D O | F-15 |
+| POST | `/tradecheck` | D O | multipart ตอบทันที |
+| GET | `/jobs/{id}` | D O | เห็นเฉพาะงานของตัวเอง |
+| DELETE | `/jobs/{id}` | D O | ยกเลิก |
+
+งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ
+
+**เดโม:** เก็บทุกอย่างใน `jobs` เท่านั้น ไม่เขียน `backtest_runs`, `trials`, `audit_reports` หรือ `strategy_families`
+- `id` ของ family, backtest และ audit คือ `jobs.id` และ `resource_id` เท่ากับ `job_id`
+- `POST /families` สร้างแถว `kind = 'family'` ที่ `succeeded` ทันที ไม่เข้าคิวและไม่นับในเพดานงาน
+- รายการและจำนวน trial คิดจากงานใน session เดียวกันที่ยังไม่หมดอายุ `id` ของ session อื่นได้ `404`
+- ผลตัวอย่างกลาง (`session_id` เป็น `NULL`, 03 ข้อ 10) อ่านด้วย `id` ได้ทุกคน แต่ไม่อยู่ในรายการและไม่นับ trial
+
+### Owner
+CRUD: `/watchlists`, `/portfolios`, `/alerts`, forward test: `GET /forward`, `POST /forward` (`run_id` ของหุ้นเท่านั้น สินทรัพย์อื่นตอบ `422`), `POST /forward/{run_id}/stop` และ `GET /alert-events`, `POST /alert-events/{id}/read`, `POST /alerts/{id}/test`, `POST /families/{id}/hide`
+
+เดโมใช้ `GET /demo/alerts` และ `GET /demo/watchlists` ซึ่งคืนตัวอย่างคงที่ ส่วนพอร์ตเดโมส่งน้ำหนักมากับคำขอและไม่บันทึก
+
+### AI
+| Method | Path | สิทธิ์ | หมายเหตุ |
+|---|---|---|---|
+| GET | `/ai/status` | D O | เปิดอยู่ไหม, `data_scope`, ชื่อโมเดล, เวลารีเซ็ต, จำนวนที่เหลือ (ผู้เยี่ยมชมแนบใบผ่านถ้ามี) |
+| GET | `/ai/examples` | D O | คำตอบที่บันทึกไว้ ไม่ใช้โควตา |
+| POST | `/ai/chat` | D O | SSE เฟส 4 เฉพาะ owner ผู้เยี่ยมชมได้ `AI_DISABLED` จนกว่า `AI_VISITOR_ENABLED=true` แล้วต้องมี `X-Visitor-Ticket` |
+| GET | `/news?symbol=` | D O | เดโมเป็นข่าวสมมติ |
+| GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ |
+| POST | `/news/{id}/analyze` | O | ถ้ามีผลอยู่แล้วคืนของเดิม ไม่เรียกซ้ำ `AI_REAL_DATA_ENABLED=false` ตอบ `403 AI_REAL_DATA_OFF` |
+
+```json
+POST /api/v1/ai/chat
+{
+  "locale": "th",
+  "message": "เทียบความเสี่ยงของ DM01 กับ DM02",
+  "history": [{"role": "user", "text": "…"}, {"role": "assistant", "text": "…"}],
+  "consent_version": "2026-12-22"
+}
+```
+API ไม่รับชื่อโมเดล, key, system prompt หรือค่า temperature จากผู้เรียก ฟิลด์ที่ไม่รู้จักตอบ `422`
+
+### ระบบ
+`GET /status/data` (D O), `GET /healthz`, `GET /readyz` สองตัวหลังอยู่นอก `/api/v1`
+
+## 4. ฟิลด์ของคำขอ
+
+ใช้กับทุกคำขอ: ฟิลด์ที่ไม่รู้จักตอบ `422 VALIDATION`, `seed` เริ่มต้น 42, `start` กับ `end` ต้องส่งทั้งคู่หรือไม่ส่งเลย ไม่เช่นนั้นตอบ `422 VALIDATION`, ค่าเกินเพดานใน 02 ข้อ 6 ตอบ `422 LIMIT_EXCEEDED` คำสั่ง CLI ใช้ชื่อฟิลด์และค่าตั้งต้นชุดเดียวกัน
+
+### 4.1 `rf`
+`{"series": "IRX"}` หรือ `{"annual": 0.02}` โดย `annual` อยู่ระหว่าง −0.05 ถึง 0.25
+
+| กรณี | ถ้าไม่ส่ง | ส่ง `series: IRX` |
+|---|---|---|
+| สินทรัพย์หรือพอร์ตสกุล USD | ใช้ `IRX` | ได้ |
+| สกุล THB | ใช้ `RF_THB_ANNUAL` ถ้าเจ้าของกรอกไว้ ไม่เช่นนั้น `422 RF_REQUIRED` | `422 VALIDATION` |
+| เดโม | ใช้ `{"annual": 0.02}` | `422 VALIDATION` |
+
+- response ต้องบอกค่า `rf` ที่ใช้เสมอ และหน้าเว็บแสดงค่านั้น
+- endpoint แบบ GET รับ `rf_annual` แทนค่าของสกุล THB ถ้าไม่มีค่าให้ใช้ Sharpe เป็น `null` พร้อม warning `RF_REQUIRED` ส่วนค่าอื่นแสดงตามปกติ
+
+### 4.2 Backtest และ audit
+
+| Endpoint | ฟิลด์ (**หนา** = บังคับ) |
+|---|---|
+| `POST /families` | **`name`** 1–100 ตัวอักษร, **`hypothesis`** 1–1,000 ตัวอักษร, `external_trials` จำนวนเต็ม ≥ 0 เริ่มต้น 0 |
+| `POST /backtests` | **`family_id`**, **`strategy`**, **`instrument_id`**, **`params`**, `grid` เริ่มต้นไม่มี, `start` และ `end` (ค่าเริ่มต้นอยู่ใต้ตาราง), `costs` เริ่มต้นตามตลาด (07 ข้อ 2) ค่าละ 0–500 bps, `rf`, `seed` |
+| `POST /backtests/preview` | เหมือน `POST /backtests` ทุกฟิลด์ |
+| `POST /backtests/{id}/walk-forward` | ไม่มี |
+| `POST /backtests/{id}/sensitivity` | ไม่มี ระบบเก็บ `{"run_id": "…"}` ใน `jobs.request` (04 ข้อ 5) |
+| `POST /backtests/{id}/audit` | `paths` 1,000–10,000 เริ่มต้น 10,000 (`hosted` 2,000), `seed` |
+
+`grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ชุดที่ผิดเงื่อนไข เช่น `fast ≥ slow` ตัดออกและแจ้งจำนวนใน `warnings` ถ้าชุดในคำขอมาจาก sensitivity ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
+
+**ช่วงวันเริ่มต้นของ backtest:** ถ้า family มี run ของสินทรัพย์นั้นแล้ว ใช้ `start` และ `end` ของ run ล่าสุดของสินทรัพย์นั้นใน family ไม่เช่นนั้นใช้ 1,260 วันล่าสุด เพราะ permutation, PBO และ walk-forward เทียบเฉพาะ config ที่ช่วงวันตรงกัน (07 ข้อ 4) ถ้าช่วงเลื่อนไปทุกวัน กลุ่มจะแตกและ G5 จะผ่านง่ายเกินจริง
+- ส่งช่วงที่ไม่ตรงกับ run ล่าสุดนั้นได้ แต่ได้ warning `WINDOW_MISMATCH`
+- audit ที่ family มี trial ของสินทรัพย์เดียวกันในช่วงวันอื่น ได้ warning `TRIALS_OUTSIDE_WINDOW` พร้อมจำนวน เพราะ G5 ไม่ได้ปรับผลของ trial เหล่านั้น แต่ `N` ของ DSR ยังนับรวม
+- CLI ใช้กฎเดียวกันเมื่อระบุ `family_id` ที่มีอยู่ ถ้าไม่ระบุใช้ 1,260 วันล่าสุดและนับ trial ในหน่วยความจำ
+
+### 4.3 `POST /montecarlo/{kind}`
+
+| kind | ฟิลด์ |
+|---|---|
+| `bootstrap` | **`run_id`**, `paths`, `seed`, `drawdown_level` −0.95 ถึง −0.01 เริ่มต้น −0.20 |
+| `permutation` | **`run_id`**, `paths`, `seed` |
+| `cost_stress` | **`run_id`**, `paths`, `seed` |
+| `synthetic` | **`run_id`** (ใช้กลุ่มเปรียบเทียบ จำนวนวัน และความผันผวนของ run นั้น), `model`: `gbm` หรือ `regime` เริ่มต้น `regime`, `markets` 10–200 เริ่มต้น 50 (`hosted` ไม่เกินและเริ่มต้น 20), `paths` เริ่มต้น 1,000, `seed` |
+| `price` | **`instrument_id`**, `horizon_days` 5–252 เริ่มต้น 63, `target_price` > 0 ไม่ส่งก็ได้, `lookback_days` 252–2,520 เริ่มต้น 756, `mu`: `{"mode": "rf"}` (เริ่มต้น), `{"mode": "historical"}` หรือ `{"mode": "custom", "annual": 0.05}` ช่วง −1 ถึง 1, `rf` ใช้เฉพาะ `mode: rf`, `paths`, `seed` |
+
+`paths` ที่ไม่ระบุไว้: 100–10,000 เริ่มต้น 10,000 (`hosted` ไม่เกินและเริ่มต้น 2,000)
+
+### 4.4 `POST /tradecheck` (multipart)
+
+| ฟิลด์ | ค่า |
+|---|---|
+| **`file`** | CSV ตาม 07 ข้อ 10.1 |
+| **`format`** | `trades` หรือ `equity` |
+| `columns` | JSON จับคู่ชื่อมาตรฐานกับชื่อในไฟล์ ไม่ส่งแปลว่าชื่อตรงแล้ว |
+| `initial_capital` | > 0 บังคับเมื่อ `format = trades` |
+| **`n_tried`** | จำนวนกลยุทธ์หรือบัญชีที่ลองรวมอันนี้ จำนวนเต็ม ≥ 1 |
+| `extra_cost_bps` | ค่าธรรมเนียมที่ยังไม่รวม ต่อขา 0–500 เริ่มต้น 0 ใช้กับ `trades` เท่านั้น |
+| `drawdown_level`, `seed` | เหมือน `bootstrap` |
+
+จำนวนรอบ bootstrap คงที่ 2,000 เพราะต้องตอบทันที ไม่มีฟิลด์ `rf` หรือสกุลเงิน เพราะใช้ผลตอบแทนดิบ (06 ข้อ 3)
+
+### 4.5 เฟส 2
+
+| Endpoint | ฟิลด์ |
+|---|---|
+| `POST /pairs/analyze` | **`y_id`**, **`x_id`** (คนละตัว สกุลเงินเดียวกัน), `start` และ `end` เริ่มต้น 1,512 วันล่าสุด, `costs` เริ่มต้นตามตลาด, `borrow_annual` 0–1 เริ่มต้น 0.03, `rf`, `paths`, `seed` |
+| `POST /portfolio/analyze` | **`weights`** `[{"instrument_id": 1, "weight": 0.5}]` รวมได้ 1 (±1e-6), `base_currency` เริ่มต้น `THB` เดโม `USD`, `start` และ `end` เริ่มต้น 756 วันล่าสุด, `shrink` 0–1 เริ่มต้น 0.5, `rf` |
+| `POST /portfolio/optimize` | **`instrument_ids`** ≥ 2 ตัว, `method`: `min_variance`, `max_sharpe`, `risk_parity`, `equal_weight` เริ่มต้น `min_variance`, `cap` เริ่มต้น 0.40, `expected_returns` กรอกเองได้, และ `base_currency`, `start`, `end`, `shrink`, `rf` เหมือนข้างบน |
+
+`x_id` กับ `y_id` เป็นลำดับที่ผู้ใช้เลือก ระบบสลับทิศตาม 06 ข้อ 5.2 และคืนทิศที่ใช้จริง
+
+## 5. ตัวอย่าง: backtest
+
+```json
+POST /api/v1/backtests
+{
+  "family_id": "…",
+  "strategy": "sma_cross",
+  "instrument_id": 12,
+  "params": {"fast": 20, "slow": 100},
+  "grid": {"fast": [10, 20, 30], "slow": [50, 100, 150]},
+  "start": "2022-01-03", "end": "2026-12-18",
+  "costs": {"commission_bps": 0, "slippage_bps": 5},
+  "rf": {"series": "IRX"},
+  "seed": 42
+}
+```
+```json
+202 {"data": {"job_id": "…", "status": "queued", "estimated_seconds": 8}}
+```
+ผลเก็บ metrics ของ `params` และทุกชุดใน `grid` ลง `trials` เสมอ กลยุทธ์สินทรัพย์เดียวเป็น long อย่างเดียว ฟิลด์ที่ไม่รู้จัก เช่น `allow_short` ตอบ `422`
+
+### Preview
+`POST /backtests/preview` รับ body เดียวกัน ใช้โค้ดตรวจคำขอและนับ trial ชุดเดียวกับ `POST /backtests` แต่ไม่เขียนข้อมูล นับในเพดานกลุ่มอ่านทั่วไป ตัวอย่างคือ family ที่มี grid 9 ชุดและเคย audit 20/100 แล้วขอรัน 24/120 (12 ข้อ 5)
+
+```json
+{"data": {
+  "start": "2022-01-03", "end": "2026-12-18",
+  "costs": {"commission_bps": 0, "slippage_bps": 5},
+  "rf": {"series": "IRX"}, "rf_source": "series",
+  "configs": 1, "configs_dropped": 0,
+  "n_trials_now": 9, "trials_to_add": 16, "trials_from_sensitivity": 15,
+  "blocking": []
+}}
+```
+- `rf_source`: `request`, `env` (`RF_THB_ANNUAL`), `series` หรือ `demo`
+- ไม่มี rf ของ THB: ตอบ `200` โดย `rf` และ `rf_source` เป็น `null` และ `blocking` เป็น `["RF_REQUIRED"]` หน้าเว็บจึงปิดปุ่มรันได้ ความผิดพลาดอื่นตอบเหมือน `POST /backtests`
+- `configs` คือจำนวนชุดที่ไม่ซ้ำหลังตัดชุดผิดเงื่อนไข, `trials_to_add` นับเฉพาะ `config_hash` ที่ยังไม่อยู่ใน family และรวม `trials_from_sensitivity` (เพื่อนบ้าน ไม่รวมชุดที่ขอเอง) แล้ว
+- warning ใน `meta.warnings` เหมือนตอนรันจริง
+
+## 6. ตัวอย่าง: audit
+
+```json
+{
+  "verdict": "NO_EVIDENCE",
+  "n_trials": 1000,
+  "gates": [
+    {"id": "G3_DSR", "status": "fail", "affects_verdict": true,
+     "value": 0.717, "threshold": 0.95,
+     "reason_key": "audit.dsr.fail",
+     "reason_args": {"n_trials": 1000, "sharpe": 1.77, "sharpe_required": 2.25}}
+  ]
+}
+```
+`status`: `pass`, `fail`, `skipped`, `not_applicable`, `info` ทุกด่านที่ไม่ใช่ `pass` ต้องมี `reason_key` (07 ข้อ 9.3)
+
+## 7. SSE ของแชท
+
+| event | data |
+|---|---|
+| `status` | `{"stage":"thinking"}` |
+| `tool_start` | `{"id":"T1","name":"get_technicals","args":{…}}` |
+| `tool_end` | `{"id":"T1","ok":true,"summary":"…"}` |
+| `delta` | `{"text":"…"}` |
+| `final` | `{"citations":[…],"number_check":"passed","remaining_questions":3}` |
+| `error` | `{"code":"AI_DAILY_QUOTA","resets_at":"…"}` |
+
+ตรวจสิทธิ์และโควตาให้เสร็จก่อนเปิด stream จึงตอบเป็น HTTP status ปกติได้ ส่วน event `error` ใช้กับปัญหาที่เกิดกลางทาง
+
+## 8. เพดานการเรียก
+
+| เพดาน | `local` | `hosted` |
+|---|---|---|
+| ต่อนาที | ใช้ | ใช้ |
+| โควตา AI รายวันของ `owner` และ `news` (08 ข้อ 3) | **ใช้** เพราะเป็นโควตาของ key | ใช้ |
+| รายวันต่อผู้เยี่ยมชม (`vid`) | ไม่ใช้ | ใช้ |
+
+ใน `local` ไม่มี `vid` ให้นับเพดานต่อนาทีของเดโมด้วย `X-Demo-Session`
+
+| กลุ่ม | demo | owner |
+|---|---|---|
+| อ่านทั่วไป | 60/นาทีต่อ `X-Demo-Session` และรวมทุกคน 300/นาที | 300/นาที |
+| สร้างงาน | 5/นาที, 30/วันต่อ `vid` | 30/นาที |
+| Trade Check | 5/นาทีต่อ `vid` | 30/นาที |
+| AI | 2 คำถาม/นาที และโควตารายวันตาม 08 ข้อ 3 | 5 คำถาม/นาที และโควตารายวัน |
+
+ตัวนับต่อนาทีอยู่ในหน่วยความจำ รีเซ็ตเมื่อ server เริ่มใหม่ ยอมรับได้เพราะมี instance เดียว ไม่ใช้ IP ที่ API เห็น เพราะปลอมได้ (08 ข้อ 4) **ตัวนับรายวันของงานและ AI ต้องอยู่ในฐานข้อมูล** เพราะ Render หลับแล้วตัวนับในหน่วยความจำจะหาย
