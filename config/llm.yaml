@@ -1,0 +1,10 @@
+# Spec 08, section 2. Reasons and measurements: docs/decisions/0003-gemini.md
+# Never put a key in this file. The key is LLM_API_KEY in .env.
+provider: gemini
+model: gemini-3.5-flash-lite
+# No temperature: it is deprecated for this model.
+max_output_tokens: 1500
+daily_calls: {visitor: 280, owner: 150, news: 20} # of 500 per day, 50 in reserve
+visitor_questions_per_day: 5
+max_calls_per_question: 7
+requests_per_minute: 8
