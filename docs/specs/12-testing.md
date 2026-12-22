@@ -12,7 +12,7 @@
 | Web | Vitest | รูปแบบตัวเลข component |
 | E2E | Playwright | เส้นทางหลักทั้งสองธีมและสองภาษา |
 
-`quantproof` ต้องมี branch coverage ≥ 90% ส่วนอื่น ≥ 70%
+`quanttouchstone` ต้องมี branch coverage ≥ 90% ส่วนอื่น ≥ 70%
 
 ## 2. ค่าอ้างอิง
 คำนวณไว้แล้วด้วย NumPy/SciPy ยอมคลาดเคลื่อนสัมพัทธ์ 1e-6 เว้นแต่ระบุ
@@ -135,10 +135,10 @@ seed 42, 1,250 วัน, 1,000 กลยุทธ์สุ่ม `Normal(0, 0.0
   - ทุกการปฏิเสธมี `AI_SOURCE_BLOCKED` ชื่อฟิลด์ และเหตุผล ไม่ใช่ค่าว่าง
   - ข้าม repository แล้วส่งผลที่มี `alpaca` หรือไม่มี `sources` เข้า `llm/client.py` ตรงๆ ต้องถูกปฏิเสธ
   - `gemini` ที่ `allows.real_data: false` ใช้ `real` ไม่ได้แม้เปิดสวิตช์
-- ข่าวจริง: `/news/{id}/analyze` ได้ `403 AI_SOURCE_BLOCKED` และ `search_news` ไม่คืนข่าว Finnhub ทุกกรณี, `qp daily` ไม่เรียก LLM
+- ข่าวจริง: `/news/{id}/analyze` ได้ `403 AI_SOURCE_BLOCKED` และ `search_news` ไม่คืนข่าว Finnhub ทุกกรณี, `qts daily` ไม่เรียก LLM
 - **ผู้ให้บริการ AI:** ที่อยู่ที่เป็น `http`, `localhost`, IP ภายใน, ชื่อที่แปลงเป็น IP ภายใน และ redirect ถูกปฏิเสธโดยไม่ส่ง key, โมเดล OpenRouter ที่ไม่ใช่ `:free` ถูกปฏิเสธ, ไม่มี `temperature` ในคำขอเมื่อไม่รองรับ, `thought_signature` และฟิลด์ที่ไม่รู้จักถูกส่งกลับครบ
 - ชื่อโมเดลในคำตอบไม่ตรง หรือไม่อยู่ใน `evaluated`: owner เห็นป้ายเตือน และผู้อื่นใช้ไม่ได้
-- ยังไม่ผ่าน `qp ai check` แชทได้ `AI_NOT_CHECKED` และข้อความที่คำสั่งส่งออกมีเฉพาะข้อมูลแต่งขึ้น
+- ยังไม่ผ่าน `qts ai check` แชทได้ `AI_NOT_CHECKED` และข้อความที่คำสั่งส่งออกมีเฉพาะข้อมูลแต่งขึ้น
 - LLM ไม่ตอบ 30 วินาทีได้ `AI_TIMEOUT`, context เกินได้ `AI_CONTEXT_LIMIT` และ `finish_reason: length` ได้ `AI_OUTPUT_LIMIT` โดยไม่แสดงคำตอบที่ขาดและไม่ตัดผล tool
 - `AI_VISITOR_ENABLED=true` แต่ `allows.public_use` เป็น `false` หรือโมเดลไม่ผ่าน: แชทยังปิดและเห็นตัวอย่างคำตอบ
 - (เฟส D) key ของผู้ใช้ผิดหรือโควตาหมด: ไม่มีคำขอที่ใช้ key ของเจ้าของ และ key ไม่ปรากฏใน response หรือ log
@@ -164,10 +164,10 @@ seed 42, 1,250 วัน, 1,000 กลยุทธ์สุ่ม `Normal(0, 0.0
 แก้ 1 ครั้งแล้วยังผิดต้องติดป้ายตามชนิดของข้อผิดพลาด
 
 ### การเผยแพร่และการลบ
-- `qp research publish` รับเฉพาะผลที่ทุก instrument เป็นเดโมและ `sources` เป็น `{synthetic}`: ผลที่มี `alpaca` ปน, แหล่งไม่รู้จัก, `sources` ว่าง หรือมี instrument จริงหนึ่งตัว ต้องถูกปฏิเสธและไม่เขียนไฟล์
-- `qp research run --data real` เขียนนอก `data/private/` ไม่ได้ และหยุดถ้า git ไม่ได้กันโฟลเดอร์นั้น
-- `qp purge --source alpaca`: ใส่ข้อมูลหลายแหล่งในทุกตาราง (ตัวเลขแต่งขึ้น) แล้วรัน ต้องไม่เหลือแถวหรือไฟล์ที่เข้าข่ายตาม 04 ข้อ 7, แถวเดโม, SEC, watchlist และพอร์ตเท่าเดิม, `N` ของทุก family เท่าเดิม, รันซ้ำได้ และ `--dry-run` ไม่เปลี่ยนอะไร
-- test ไล่ทุกตารางใน schema: ตารางใหม่ที่มี `source` หรือ `sources` ต้องอยู่ในขอบเขตของ `qp purge` หรือรายการยกเว้นที่มีเหตุผล
+- `qts research publish` รับเฉพาะผลที่ทุก instrument เป็นเดโมและ `sources` เป็น `{synthetic}`: ผลที่มี `alpaca` ปน, แหล่งไม่รู้จัก, `sources` ว่าง หรือมี instrument จริงหนึ่งตัว ต้องถูกปฏิเสธและไม่เขียนไฟล์
+- `qts research run --data real` เขียนนอก `data/private/` ไม่ได้ และหยุดถ้า git ไม่ได้กันโฟลเดอร์นั้น
+- `qts purge --source alpaca`: ใส่ข้อมูลหลายแหล่งในทุกตาราง (ตัวเลขแต่งขึ้น) แล้วรัน ต้องไม่เหลือแถวหรือไฟล์ที่เข้าข่ายตาม 04 ข้อ 7, แถวเดโม, SEC, watchlist และพอร์ตเท่าเดิม, `N` ของทุก family เท่าเดิม, รันซ้ำได้ และ `--dry-run` ไม่เปลี่ยนอะไร
+- test ไล่ทุกตารางใน schema: ตารางใหม่ที่มี `source` หรือ `sources` ต้องอยู่ในขอบเขตของ `qts purge` หรือรายการยกเว้นที่มีเหตุผล
 
 ### ฐานข้อมูล
 - UPDATE, DELETE และ TRUNCATE บน `trials` และ `forward_signals` ต้องผิดพลาด
@@ -176,7 +176,7 @@ seed 42, 1,250 วัน, 1,000 กลยุทธ์สุ่ม `Normal(0, 0.0
 - `k = 2` กับ `k = 2.0` ได้ hash เดียวกัน และข้อความนี้ต้องได้ SHA-256 `8585c32baf28cc7b85345c2b524504655b76f24883fa4966f68b994eef7f7d77`:
   `{"costs":{"commission_bps":0.0,"slippage_bps":5.0},"end":"2026-12-18","instrument_ids":[12],"params":{"k":2.0,"n":20},"rf":{"series":"UST13W"},"start":"2022-01-03","strategy":"bollinger"}`
 - ข้อมูล A → B → A และโค้ด A → B → A: audit ใช้ค่าของ A ไม่ใช่แถวล่าสุด
-- แก้ไฟล์ `.py` ใน `quantproof` โดยไม่ commit แล้ว `code_version` เปลี่ยน แต่คัดลอก package ไปโฟลเดอร์อื่นหรือเปลี่ยนเป็น CRLF แล้วไม่เปลี่ยน
+- แก้ไฟล์ `.py` ใน `quanttouchstone` โดยไม่ commit แล้ว `code_version` เปลี่ยน แต่คัดลอก package ไปโฟลเดอร์อื่นหรือเปลี่ยนเป็น CRLF แล้วไม่เปลี่ยน
 - `N` รวม `external_trials`
 - รัน config ที่เป็นเพื่อนบ้านจาก sensitivity: `N` เพิ่มเท่าจำนวนเพื่อนบ้านที่ยังไม่เคยนับ รันซ้ำแล้วไม่เพิ่มอีก และเดโมได้ผลเหมือนกัน
 - grid 9 ชุด (fast 18/20/22 × slow 90/100/110) → audit 20/100 → รัน grid เดิมซ้ำ รวมกรณีข้อมูลเปลี่ยน: `N` คงเป็น 9 แล้วรัน 24/120 ซึ่งเป็นชุดใหม่: `N` เป็น 25
@@ -222,4 +222,4 @@ seed 42, 1,250 วัน, 1,000 กลยุทธ์สุ่ม `Normal(0, 0.0
 | รวมเข้า main | ข้างบน + E2E |
 | ทุกสัปดาห์ (workflow `calibration`) | ข้อ 4 แล้วเก็บผลเป็นรายงาน |
 
-PR ที่แก้ `packages/quantproof/src/quantproof/{audit,montecarlo,backtest}` ต้องรัน calibration ก่อนรวม
+PR ที่แก้ `packages/quanttouchstone/src/quanttouchstone/{audit,montecarlo,backtest}` ต้องรัน calibration ก่อนรวม

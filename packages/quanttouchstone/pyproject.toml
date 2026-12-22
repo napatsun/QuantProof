@@ -1,7 +1,7 @@
 [project]
-name = "quantproof"
+name = "quanttouchstone"
 version = "0.1.0"
-description = "QuantProof core: quantitative analysis without web or database code"
+description = "QuantTouchstone core: quantitative analysis without web or database code"
 requires-python = ">=3.15"
 dependencies = []
 

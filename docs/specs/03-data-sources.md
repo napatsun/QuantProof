@@ -167,7 +167,7 @@ API ชุมชนดึงข้อมูลจากหน้าเว็บ�
 - 5 ตัวพร้อมกันใช้ราว 20 ครั้ง/นาที server ใช้ cache ร่วม 10 วินาที
 
 ## 10. ข้อมูลเดโม
-- สร้างจาก `quantproof.synthetic` ด้วย seed 42: 60 บริษัทสมมติ 8 sector ยาว 1,512 วันทำการ (ราว 6 ปี)
+- สร้างจาก `quanttouchstone.synthetic` ด้วย seed 42: 60 บริษัทสมมติ 8 sector ยาว 1,512 วันทำการ (ราว 6 ปี)
 - ราคาใช้ปัจจัยตลาด + ปัจจัย sector + ส่วนเฉพาะตัว มีช่วงผันผวนสูง/ต่ำ และฝังคู่ cointegrated ไว้ 2 คู่
 - symbol ขึ้นต้น `DM` เช่น `DM01` ห้ามใช้ชื่อหรือราคาบริษัทจริง
 - ทุกแถวมี `is_demo = true` หรือผูกกับ instrument ที่เป็นเดโม
@@ -199,7 +199,7 @@ API ชุมชนดึงข้อมูลจากหน้าเว็บ�
 
 Breadth ใช้ 60 บริษัทในเดโม
 
-`qp demo build` เขียนลงฐานข้อมูลแบบ upsert ใน transaction เดียว `instruments.id` เดิมไม่เปลี่ยน และบันทึก `ingest_runs` (`is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>'`) ใช้ตัดสินว่าต้องสร้างใหม่ไหม ผลสแกนคู่ของเดโม (`pair_scans`) เพิ่มเข้าคำสั่งนี้เมื่อทำ Pair Lab ในเฟส 2
+`qts demo build` เขียนลงฐานข้อมูลแบบ upsert ใน transaction เดียว `instruments.id` เดิมไม่เปลี่ยน และบันทึก `ingest_runs` (`is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>'`) ใช้ตัดสินว่าต้องสร้างใหม่ไหม ผลสแกนคู่ของเดโม (`pair_scans`) เพิ่มเข้าคำสั่งนี้เมื่อทำ Pair Lab ในเฟส 2
 
 ผล audit ตัวอย่างของเดโมเพิ่มเข้าคำสั่งนี้เมื่อทำ AI tools ในเฟส 4: รัน audit จริง 4 รายการบน `DM01` คือ `sma_cross` 20/100, `rsi_reversion` 30/55, `donchian` 55/20 และ `buy_hold` แยกคนละ family (`N = 1`) ด้วย seed 42 เก็บใน `jobs` เป็น `kind = 'audit'`, `scope = 'demo'`, `session_id` และ `expires_at` เป็น `NULL` และ `id` คงที่ (UUIDv5) แสดงคำตัดสินตามที่ได้จริง ห้ามเลือกเฉพาะที่ผ่าน
 

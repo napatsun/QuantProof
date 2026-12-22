@@ -136,7 +136,7 @@ CREATE TABLE data_gaps (                    -- งวดปันผลที่
 
 CREATE TABLE sentiment_daily (
   is_demo boolean NOT NULL DEFAULT false,
-  kind text NOT NULL,                       -- crypto_fng, qp_us
+  kind text NOT NULL,                       -- crypto_fng, qts_us
   date date NOT NULL,
   score double precision NOT NULL CHECK (score BETWEEN 0 AND 100),
   components jsonb NOT NULL DEFAULT '{}',
@@ -165,7 +165,7 @@ CREATE TABLE backtest_runs (
   params jsonb NOT NULL,
   config jsonb NOT NULL,                    -- ช่วงเวลา ต้นทุน เงินต้น
   seed bigint NOT NULL,
-  code_version text NOT NULL,               -- hash ของซอร์ส quantproof ดูข้อ 5
+  code_version text NOT NULL,               -- hash ของซอร์ส quanttouchstone ดูข้อ 5
   data_hash text NOT NULL,
   metrics jsonb NOT NULL,
   equity jsonb,                             -- ลดเหลือไม่เกิน 600 จุดสำหรับกราฟ
@@ -222,7 +222,7 @@ CREATE TABLE jobs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind text NOT NULL,
   scope text NOT NULL CHECK (scope IN ('owner','demo')),
-  session_id text,                          -- เดโมเท่านั้น NULL = ผลตัวอย่างกลางจาก qp demo build
+  session_id text,                          -- เดโมเท่านั้น NULL = ผลตัวอย่างกลางจาก qts demo build
   status text NOT NULL CHECK (status IN
     ('queued','running','succeeded','failed','interrupted','cancelled')),
   progress real NOT NULL DEFAULT 0,
@@ -360,7 +360,7 @@ CREATE TABLE llm_usage_daily (              -- โควตารวมของ
   output_tokens bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (usage_day, provider, pool)
 );
-CREATE TABLE llm_checks (                   -- ผลของ qp ai check ไม่มี key
+CREATE TABLE llm_checks (                   -- ผลของ qts ai check ไม่มี key
   id bigserial PRIMARY KEY,
   provider text NOT NULL, base_url text NOT NULL, model text NOT NULL,
   passed boolean NOT NULL,
@@ -405,7 +405,7 @@ CREATE TRIGGER forward_no_truncate BEFORE TRUNCATE ON forward_signals
 - **ข้อมูลที่ลบไม่ได้ห้ามมีราคา:** `trials` และ `forward_signals` เก็บได้เฉพาะ config, น้ำหนัก, hash และ Sharpe ห้ามเก็บราคา ชุดผลตอบแทน หรือมูลค่า `backtest_runs.metrics` และ `audit_reports.gates` เก็บได้เฉพาะค่าสรุป ไม่เก็บชุดรายวันหรือราคา
 - `trials.config` เป็น JSON เรียง key ไม่มีช่องว่าง ประกอบด้วย `strategy`, `params`, `instrument_ids` (เรียงแล้ว), `start`, `end`, `costs`, `rf` (`{"series":"UST13W"}` หรือ `{"annual":0.02}`) และ `seed` (เฉพาะกลยุทธ์สุ่ม) `config_hash` คือ SHA-256 ของข้อความนี้
 - **แปลงชนิดก่อน hash:** พารามิเตอร์ที่กลยุทธ์ประกาศเป็นจำนวนเต็มเก็บเป็นจำนวนเต็ม ที่เหลือรวม `costs` และ `rf` เก็บเป็นทศนิยม ปัด 10 ตำแหน่ง `k = 2` กับ `k = 2.0` จึงได้ `2.0` และ hash เดียวกัน (ตัวอย่างใน 12 ข้อ 5)
-- **`code_version`** = 12 ตัวแรกของ SHA-256 ของไฟล์ `.py` ทุกไฟล์ใน package `quantproof` เรียงตาม path แต่ละไฟล์ใส่ path, ไบต์ `0`, เนื้อหา, ไบต์ `0` โดย path สัมพัทธ์จากโฟลเดอร์ package และใช้ `/` เช่น `audit/gates.py` เนื้อหาแปลง CRLF เป็น LF ก่อน โค้ดชุดเดียวกันจึงได้ค่าเดียวกันทุกเครื่องและใน Docker คิดครั้งเดียวตอนเริ่ม process ไม่ใช้ git SHA เพราะโค้ดที่แก้แต่ยังไม่ commit จะได้ SHA เดิม
+- **`code_version`** = 12 ตัวแรกของ SHA-256 ของไฟล์ `.py` ทุกไฟล์ใน package `quanttouchstone` เรียงตาม path แต่ละไฟล์ใส่ path, ไบต์ `0`, เนื้อหา, ไบต์ `0` โดย path สัมพัทธ์จากโฟลเดอร์ package และใช้ `/` เช่น `audit/gates.py` เนื้อหาแปลง CRLF เป็น LF ก่อน โค้ดชุดเดียวกันจึงได้ค่าเดียวกันทุกเครื่องและใน Docker คิดครั้งเดียวตอนเริ่ม process ไม่ใช้ git SHA เพราะโค้ดที่แก้แต่ยังไม่ commit จะได้ SHA เดิม
 - **`N`** = จำนวน `config_hash` ที่ไม่ซ้ำใน family + `external_trials` ไม่ใช่จำนวนแถว
 - รันซ้ำที่ config, ข้อมูล และเวอร์ชันโค้ดเหมือนเดิมไม่เพิ่มแถว (`ON CONFLICT DO NOTHING`) ถ้าข้อมูลหรือโค้ดเปลี่ยนให้เพิ่มแถวใหม่ แถวเก่าอยู่เป็นประวัติ และ `N` ไม่เพิ่ม
 - **ค่าของแต่ละ config ใช้แถวที่ `data_hash` และ `code_version` ตรงกับปัจจุบัน** ห้ามเลือกด้วย "แถวล่าสุด" เพราะเมื่อข้อมูลหรือโค้ดกลับไปเป็นชุดเดิม (A → B → A) แถวล่าสุดยังเป็นของ B ถ้าไม่มีแถวที่ตรงให้คำนวณใหม่แล้วเพิ่มแถว
@@ -429,7 +429,7 @@ S&P 500 ตั้งแต่ 2016 ≈ 1.39 ล้านแถว ประม�
 คำสั่งเดียว รันบนเครื่องเจ้าของ:
 
 ```bash
-qp purge --source alpaca
+qts purge --source alpaca
 ```
 
 `--dry-run` แสดงจำนวนแถวและไฟล์โดยไม่ลบ ถ้าไม่ใส่ `--yes` ต้องพิมพ์ชื่อแหล่งเพื่อยืนยัน ใช้กับ `finnhub` ได้ด้วย เพราะต้องลบเมื่อเลิกสมัครเหมือนกัน (0002) ต้องลบ Alpaca ให้เสร็จภายใน 5 วันทำการหลังเลิกใช้ (0004)
@@ -445,10 +445,10 @@ qp purge --source alpaca
 | `jobs` ของ owner | `result` เป็น `NULL` แถวและ `request` ยังอยู่ เพราะใช้นับเพื่อนบ้านของ sensitivity |
 | `trials`, `forward_signals` | ลบไม่ได้ และไม่มีราคาตามกฎข้อ 5 |
 | ไฟล์ | `data/raw/` ของแหล่งนี้, `data/snapshots/` และ `data/private/` ที่ใช้แหล่งนี้หรือไม่ระบุแหล่ง |
-| `backups/` | `qp backup` ไม่มีข้อมูลตลาดอยู่แล้ว (10 ข้อ 8) คำสั่งแจ้งถ้าพบไฟล์อื่นในโฟลเดอร์ ไม่ลบให้เอง |
+| `backups/` | `qts backup` ไม่มีข้อมูลตลาดอยู่แล้ว (10 ข้อ 8) คำสั่งแจ้งถ้าพบไฟล์อื่นในโฟลเดอร์ ไม่ลบให้เอง |
 
 - ฐานข้อมูลลบใน transaction เดียว แล้วจึงลบไฟล์และรัน `VACUUM` รันซ้ำได้
 - ไม่แตะข้อมูลเดโม, watchlist, พอร์ต และการตั้งแจ้งเตือน
 - จบแล้วนับใหม่ ถ้ายังเหลือให้ตอบว่าไม่สำเร็จและบอกตาราง
-- สิ่งที่คำสั่งลบให้ไม่ได้ ต้องพิมพ์บอกเจ้าของ: key ในเว็บของผู้ให้บริการและใน `.env` (ถ้าไม่เอาออก `qp daily` จะดึงใหม่), อีเมลแจ้งเตือนแบบละเอียดที่ส่งไปแล้ว และ backup ของเครื่อง
+- สิ่งที่คำสั่งลบให้ไม่ได้ ต้องพิมพ์บอกเจ้าของ: key ในเว็บของผู้ให้บริการและใน `.env` (ถ้าไม่เอาออก `qts daily` จะดึงใหม่), อีเมลแจ้งเตือนแบบละเอียดที่ส่งไปแล้ว และ backup ของเครื่อง
 - รันเมื่อ `RUN_MODE=hosted` ไม่ได้ เพราะไม่มีข้อมูลเหล่านี้

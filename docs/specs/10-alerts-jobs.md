@@ -19,7 +19,7 @@
 - **ทางการ:** คิดจากแท่งที่ปิดแล้ว หลังงานดึงข้อมูลสำเร็จ ส่งทุกช่องทางที่เลือก
 - **ชั่วคราว:** คิดจากราคาระหว่างวันเมื่อ owner เปิดเว็บและข้อมูลถูกรีเฟรช แสดงเฉพาะในเว็บและป้ายที่แถว พร้อมคำว่า "ยังไม่ปิดวัน" เปิดปิดต่อรายการด้วย `notify_provisional` ค่าเริ่มต้นปิด
 
-ด้วยงบ 0 บาท ระบบไม่รับประกันเวลาแจ้งเตือน แจ้งเตือนหุ้นจริงส่งจากเครื่องเจ้าของ (`local`) เท่านั้น เมื่อเครื่องเปิดและรัน `qp daily` ส่วน `hosted` ไม่มีราคาจริงจึงไม่มีแจ้งเตือนจริง ต้องเขียนไว้ในหน้าตั้งแจ้งเตือน
+ด้วยงบ 0 บาท ระบบไม่รับประกันเวลาแจ้งเตือน แจ้งเตือนหุ้นจริงส่งจากเครื่องเจ้าของ (`local`) เท่านั้น เมื่อเครื่องเปิดและรัน `qts daily` ส่วน `hosted` ไม่มีราคาจริงจึงไม่มีแจ้งเตือนจริง ต้องเขียนไว้ในหน้าตั้งแจ้งเตือน
 
 ## 3. กันแจ้งซ้ำ
 
@@ -76,7 +76,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 ## 5. งานตามเวลา
 
 ### โหมด `local`
-`qp daily` ทำทุกงานที่ถึงกำหนดตามลำดับ และไล่เก็บวันที่ขาด (ยกเว้น forward test) รันกี่ครั้งก็ได้ผลเดิม ขั้นของฟีเจอร์ที่ยังไม่ได้ทำไม่อยู่ในคำสั่งนี้
+`qts daily` ทำทุกงานที่ถึงกำหนดตามลำดับ และไล่เก็บวันที่ขาด (ยกเว้น forward test) รันกี่ครั้งก็ได้ผลเดิม ขั้นของฟีเจอร์ที่ยังไม่ได้ทำไม่อยู่ในคำสั่งนี้
 
 | ลำดับ | ขั้น | แหล่ง | ถึงกำหนดเมื่อ | เฟส |
 |---|---|---|---|---|
@@ -93,7 +93,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 
 แนะนำให้ตั้งรัน 08:11 น. เวลาไทยทุกวัน เพราะตลาดสหรัฐปิดแล้วและแท่ง BTC จบแล้วทั้งฤดูร้อนและหนาว
 
-`qp weekly` ทำงานหนักรายสัปดาห์: งบจาก SEC EDGAR กับตรวจรายชื่อดัชนี (เฟส 1), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน `docs/runbooks/`
+`qts weekly` ทำงานหนักรายสัปดาห์: งบจาก SEC EDGAR กับตรวจรายชื่อดัชนี (เฟส 1), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน `docs/runbooks/`
 
 **พัก:** ขั้นราคา SET50, forward test (TH) และแจ้งเตือนหุ้นไทย
 
@@ -115,37 +115,37 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 2. **ไล่เก็บย้อนหลัง** จากวันล่าสุดที่มี ไม่ใช่ดึงแค่วันนี้ ยกเว้น forward test ที่ห้ามเติมย้อนหลัง
 3. ใช้ `concurrency` ของ Actions และ advisory lock ในฐานข้อมูลกันซ้อน
 4. ตลาดหยุด: จบสำเร็จพร้อมเหตุผล ไม่ถือว่าล้มเหลว
-5. จำกัดเวลา 30 นาที (`qp weekly` และ `official-weekly` 90 นาที)
+5. จำกัดเวลา 30 นาที (`qts weekly` และ `official-weekly` 90 นาที)
 6. ขั้นแจ้งเตือนทำเมื่อข้อมูลของตัวนั้นอัปเดตแล้วเท่านั้น
 7. งานตามเวลาไม่เรียก LLM
 8. งานบน Actions มี `workflow_dispatch` และคำสั่ง CLI ที่เทียบเท่า
 9. แหล่งหนึ่งล้มเหลวหรือหมดเวลาต้องไม่ทำให้ขั้นของแหล่งอื่นล้ม
 
 ```
-qp ingest --market US [--since 2026-12-01]
-qp alerts evaluate --market US [--dry-run]
-qp pairs scan --universe SP500
-qp backtest run config.yaml
-qp audit run <run_id> --paths 10000
-qp demo build --seed 42 [--if-needed]
-qp daily
-qp weekly
-qp mc run --kind bootstrap --run <run_id> --paths 10000
-qp forward record --market US
-qp snapshot <family_id>
-qp research run --data synthetic|real   # real เฉพาะ local (01 F-22)
-qp research publish <report>            # รับเฉพาะข้อมูลจำลอง
-qp ai check                             # ตรวจ key และโมเดลด้วยข้อมูลแต่งขึ้น (08 ข้อ 2)
-qp purge --source alpaca [--dry-run]    # ลบข้อมูลของแหล่ง (04 ข้อ 7)
-qp backup --out backups/          # เข้ารหัสด้วย BACKUP_PASSPHRASE
-qp restore backups/<file>
+qts ingest --market US [--since 2026-12-01]
+qts alerts evaluate --market US [--dry-run]
+qts pairs scan --universe SP500
+qts backtest run config.yaml
+qts audit run <run_id> --paths 10000
+qts demo build --seed 42 [--if-needed]
+qts daily
+qts weekly
+qts mc run --kind bootstrap --run <run_id> --paths 10000
+qts forward record --market US
+qts snapshot <family_id>
+qts research run --data synthetic|real   # real เฉพาะ local (01 F-22)
+qts research publish <report>            # รับเฉพาะข้อมูลจำลอง
+qts ai check                             # ตรวจ key และโมเดลด้วยข้อมูลแต่งขึ้น (08 ข้อ 2)
+qts purge --source alpaca [--dry-run]    # ลบข้อมูลของแหล่ง (04 ข้อ 7)
+qts backup --out backups/          # เข้ารหัสด้วย BACKUP_PASSPHRASE
+qts restore backups/<file>
 ```
 
 ## 7. Forward test (F-23)
 - owner เลือก run ที่ต้องการติดตาม (`forward_tracks`) เฉพาะ `asset_class = 'equity'` ของตลาด US (TH พัก)
 - BTC ใช้ไม่ได้เพราะแท่งปิดและแท่งถัดไปเปิดพร้อมกันที่ 00:00 UTC ส่วน GLD และ SLV เป็น ETF จึงไม่ใช่ `equity` และไม่รวมตาม D15
 - ทำต่อท้ายงานดึงราคาของตลาดนั้น ถ้ารันเวลาที่แนะนำจะเหลือเวลาก่อนตลาดเปิดอย่างน้อย 12 ชั่วโมง ถ้าแท่งล่าสุดยังไม่มาให้รอรอบถัดไป ห้ามใช้แท่งเก่าแทน
-- หลังแท่งใหม่ปิด `qp forward record` คำนวณสัญญาณแล้วเขียน `forward_signals` ก่อนตลาดถัดไปเปิด ถ้าเลยเวลาเปิดแล้วห้ามเขียนย้อนหลัง หน้าเว็บเทียบกับปฏิทินตลาดแล้วแสดงวันที่ไม่มีแถวว่า "พลาด" และไม่คิดผลของวันนั้น
+- หลังแท่งใหม่ปิด `qts forward record` คำนวณสัญญาณแล้วเขียน `forward_signals` ก่อนตลาดถัดไปเปิด ถ้าเลยเวลาเปิดแล้วห้ามเขียนย้อนหลัง หน้าเว็บเทียบกับปฏิทินตลาดแล้วแสดงวันที่ไม่มีแถวว่า "พลาด" และไม่คิดผลของวันนั้น
 - ผลคิดด้วยราคาเปิดวันถัดไป แสดงแยกจากผล backtest
 
 ## 8. เฝ้าระวัง

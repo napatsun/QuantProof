@@ -83,7 +83,7 @@ rm -rf data/raw/alpaca_spike
 
 ถ้าเลิกใช้ ให้ลบ key ในหน้าเว็บของ Alpaca และใน `.env` ด้วย และลบสำเนาใน backup ของเครื่อง
 
-เมื่อมีฐานข้อมูล (#21, #22) ใช้คำสั่งเดียว `qp purge --source alpaca` ขอบเขตเต็มอยู่ใน [spec 04 ข้อ 7](../specs/04-database.md) ต้องทำได้ภายใน 5 วันทำการ:
+เมื่อมีฐานข้อมูล (#21, #22) ใช้คำสั่งเดียว `qts purge --source alpaca` ขอบเขตเต็มอยู่ใน [spec 04 ข้อ 7](../specs/04-database.md) ต้องทำได้ภายใน 5 วันทำการ:
 1. เก็บ `source = 'alpaca'` ทุกแถว แล้วลบตามค่านี้ใน `prices_daily`, `quotes_latest` และ `corporate_events`
 2. ลบตารางที่คำนวณต่อและไม่มีคอลัมน์ `source`: `indicators_latest`, `sentiment_daily`, `pair_scans` เฉพาะของหุ้นจริง ไม่ลบแถวเดโม
 3. ผล backtest, audit และ forward test ของหุ้นจริง: ลบส่วนที่มีราคาหรือย้อนกลับเป็นราคาได้ `trials` ลบไม่ได้ตาม spec 04 จึงห้ามเก็บราคาในนั้น
