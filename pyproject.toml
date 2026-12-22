@@ -16,6 +16,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "exchange-calendars>=4.13.4",
     "httpx2>=2.18.1",
     "import-linter>=2.18",
     "mypy>=2.5.0",
@@ -26,6 +27,10 @@ dev = [
 # Only for scripts/spikes/btc_stream.py. `make install` and CI do not install it.
 binance-spike = [
     "httpx2[ws]>=2.18.1",
+]
+# Only for scripts/spikes/yfinance_check.py. `make install` and CI do not install it.
+yfinance = [
+    "yfinance>=1.9.0",
 ]
 
 [tool.uv.workspace]
@@ -56,6 +61,10 @@ strict = true
 mypy_path = "scripts:apps/api:packages/quantproof/src"
 files = ["apps/api/app", "packages/quantproof/src", "pipelines", "scripts"]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["exchange_calendars.*", "pandas.*", "yfinance.*"] # no type information
+ignore_missing_imports = true
 
 [tool.importlinter]
 root_packages = ["quantproof", "app", "pipelines"]
