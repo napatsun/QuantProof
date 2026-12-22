@@ -1,0 +1,22 @@
+# Local development only. The project name comes from the folder name,
+# so two clones never share a database volume.
+services:
+  postgres:
+    image: postgres:19.0
+    environment:
+      POSTGRES_USER: quanttouchstone
+      POSTGRES_PASSWORD: quanttouchstone # development only, the port is bound to 127.0.0.1
+      POSTGRES_DB: quanttouchstone
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: the temporary server used during first-time setup has no TCP port.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "quanttouchstone", "-d", "quanttouchstone"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:

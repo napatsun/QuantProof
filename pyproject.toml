@@ -1,0 +1,105 @@
+# uv workspace root. The root project itself is the `pipelines` package,
+# which provides the `qts` command.
+[project]
+name = "quanttouchstone-pipelines"
+version = "0.1.0"
+description = "QuantTouchstone scheduled jobs and the qts command"
+requires-python = ">=3.15"
+dependencies = []
+
+[project.scripts]
+qts = "pipelines.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "exchange-calendars>=4.13.4",
+    "httpx2>=2.18.1",
+    "import-linter>=2.18",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "python-dotenv>=1.2.4",
+    "ruff>=0.17.8",
+]
+# Only for scripts/spikes/btc_stream.py. `make install` and CI do not install it.
+binance-spike = [
+    "httpx2[ws]>=2.18.1",
+]
+# Only for scripts/spikes/yfinance_check.py. `make install` and CI do not install it.
+yfinance = [
+    "yfinance>=1.9.0",
+]
+
+[tool.uv.workspace]
+members = ["apps/api", "packages/quanttouchstone"]
+
+[tool.uv.build-backend]
+module-name = "pipelines"
+module-root = ""
+
+[tool.pytest]
+testpaths = ["apps/api/tests", "packages/quanttouchstone/tests", "pipelines/tests", "scripts/tests"]
+pythonpath = ["scripts"]
+addopts = ["--import-mode=importlib", "--strict-markers", "-rs"] # -rs: say why a test was skipped
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["docs"] # code samples in the specs
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S603"]
+"scripts/dev.py" = ["S603", "S607"] # starts fixed local commands only
+
+[tool.mypy]
+strict = true
+mypy_path = "scripts:apps/api:packages/quanttouchstone/src"
+files = ["apps/api/app", "packages/quanttouchstone/src", "pipelines", "scripts"]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["exchange_calendars.*", "pandas.*", "yfinance.*"] # no type information
+ignore_missing_imports = true
+
+[tool.importlinter]
+root_packages = ["quanttouchstone", "app", "pipelines"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "quanttouchstone must not know the API, the pipelines, the web or a database"
+type = "forbidden"
+source_modules = ["quanttouchstone"]
+forbidden_modules = [
+    # our own packages (`app` is apps/api)
+    "app",
+    "pipelines",
+    # web
+    "aiohttp",
+    "django",
+    "fastapi",
+    "flask",
+    "h11",
+    "httpcore2",
+    "httpx",
+    "httpx2",
+    "requests",
+    "starlette",
+    "uvicorn",
+    # database
+    "alembic",
+    "asyncpg",
+    "duckdb",
+    "psycopg",
+    "psycopg2",
+    "psycopg_binary",
+    "pymongo",
+    "redis",
+    "sqlalchemy",
+    "sqlite3",
+    "sqlmodel",
+]
