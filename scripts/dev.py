@@ -1,0 +1,129 @@
+"""Start the local system in the order of spec 02, section 8. Run it with `make dev`."""
+
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from setup_env import setup_env
+
+ROOT = Path(__file__).resolve().parent.parent
+HOST = "127.0.0.1"
+DATABASE_PORT, API_PORT, WEB_PORT = 5432, 8000, 3000
+SERVICES = {
+    "API": [
+        *("uv", "run", "--no-sync", "--env-file", ".env"),
+        *("uvicorn", "app.main:create_app", "--factory", "--host", HOST, "--port", str(API_PORT)),
+    ],
+    # The host, port and .env file are set in apps/web/package.json.
+    "web": ["pnpm", "--dir", "apps/web", "run", "dev"],
+}
+
+
+class DevError(Exception):
+    """A step failed. The message is shown to the user."""
+
+
+def say(message: str) -> None:
+    print(f"[dev] {message}", flush=True)
+
+
+def require_free_port(port: int, purpose: str) -> None:
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        in_use = probe.connect_ex((HOST, port)) == 0
+    if in_use:
+        raise DevError(
+            f"port {port} ({purpose}) is already in use. "
+            f"See what uses it with: lsof -nP -iTCP:{port} -sTCP:LISTEN"
+        )
+
+
+def start_database() -> None:
+    if shutil.which("docker") is None:
+        raise DevError("Docker is not installed")
+    if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+        raise DevError("Docker is not running. Start Docker Desktop and try again")
+
+    running = subprocess.run(
+        ["docker", "compose", "ps", "--quiet", "--status", "running", "postgres"],
+        capture_output=True,
+        text=True,
+    )
+    if running.returncode != 0:
+        raise DevError(f"docker compose failed: {running.stderr.strip()}")
+    if not running.stdout.strip():
+        require_free_port(DATABASE_PORT, "Postgres")
+
+    command = ["docker", "compose", "up", "--detach", "--wait", "--wait-timeout", "90", "postgres"]
+    if subprocess.run(command).returncode != 0:
+        raise DevError("Postgres did not become healthy. See: docker compose logs postgres")
+
+
+def stop(processes: dict[str, subprocess.Popen[bytes]]) -> None:
+    """Stop every service with all of its child processes."""
+    for sig, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        for process in processes.values():
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError, PermissionError:  # the group is already gone
+                continue
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if all(process.poll() is not None for process in processes.values()):
+                break
+            time.sleep(0.1)
+
+
+def run_services() -> None:
+    """Run the API and web until Ctrl+C, or until one of them stops."""
+    stopping = False
+
+    def request_stop(_signal: int, _frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, request_stop)
+
+    processes: dict[str, subprocess.Popen[bytes]] = {}
+    try:
+        for name, command in SERVICES.items():
+            # Own process group: Ctrl+C reaches only this script, which then stops both.
+            processes[name] = subprocess.Popen(command, start_new_session=True)
+        say(f"API: http://{HOST}:{API_PORT}  web: http://{HOST}:{WEB_PORT}  (Ctrl+C to stop)")
+        while not stopping:
+            for name, process in processes.items():
+                if process.poll() is not None:
+                    raise DevError(f"{name} stopped with exit code {process.returncode}, see above")
+            time.sleep(0.2)
+    finally:
+        stop(processes)
+    say("API and web stopped. Postgres is still running, stop it with: docker compose stop")
+
+
+def main() -> int:
+    os.chdir(ROOT)
+    try:
+        require_free_port(API_PORT, "API")
+        require_free_port(WEB_PORT, "web")
+        say("1/5 .env")
+        setup_env(ROOT)
+        say("2/5 Postgres")
+        start_database()
+        say("3/5 migration: SKIPPED, not implemented until issue #21")
+        say("4/5 demo build: SKIPPED, not implemented until issue #21, so there is no demo data")
+        say("5/5 API and web")
+        run_services()
+    except (DevError, OSError) as error:
+        print(f"[dev] FAILED: {error}", file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
