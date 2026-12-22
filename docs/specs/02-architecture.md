@@ -8,7 +8,7 @@
 |---|---|---|
 | Web, API | `make dev` ผูกกับ `127.0.0.1` เท่านั้น | Vercel, Render |
 | ฐานข้อมูล | Postgres ใน Docker ผูก port แบบ `127.0.0.1:5432:5432` | Neon |
-| งานตามเวลา | `qp daily` สั่งเองหรือตั้งเวลาในเครื่อง | GitHub Actions เฉพาะแหล่งราชการ |
+| งานตามเวลา | `qts daily` สั่งเองหรือตั้งเวลาในเครื่อง | GitHub Actions เฉพาะแหล่งราชการ |
 | ข้อมูลตลาดจริง (Alpaca, Finnhub) | มี เฉพาะ owner | **ไม่มี** ใช้ข้อมูลจำลองและแหล่งราชการ (SEC EDGAR, กระทรวงการคลังสหรัฐ, ECB, Fed) |
 | เพดานคำนวณ | คอลัมน์ขวาของข้อ 6 | คอลัมน์ซ้ายของข้อ 6 |
 | ผู้เยี่ยมชม | ใครก็ได้ที่โคลน repo แล้วเปิดเดโม | ทุกคน |
@@ -41,7 +41,7 @@
 เบราว์เซอร์เรียก FastAPI โดยตรง ไม่ผ่าน Next.js เพื่อไม่ให้งานยาวหรือ streaming ชนเวลาจำกัดของ function
 
 ## 2. หลักการ
-1. **`quantproof` เป็น Python package ที่ไม่รู้จักเว็บหรือฐานข้อมูล** รับ DataFrame คืนผลลัพธ์ API, Actions, CLI และ test ใช้โค้ดชุดเดียวกัน
+1. **`quanttouchstone` เป็น Python package ที่ไม่รู้จักเว็บหรือฐานข้อมูล** รับ DataFrame คืนผลลัพธ์ API, Actions, CLI และ test ใช้โค้ดชุดเดียวกัน
 2. **Adapter ทุกแหล่งข้อมูล** เปลี่ยน Alpaca เป็นแหล่งอื่น หรือเพิ่ม SETSMART ได้โดยไม่แตะ core
 3. **คำนวณล่วงหน้าให้มากที่สุด** API อ่านผลจากฐานข้อมูล
 4. **ทำซ้ำได้** ทุกผลเก็บ config, seed, เวอร์ชันโค้ด และ hash ของข้อมูล
@@ -69,7 +69,7 @@
 ## 4. โครง repo
 
 ```
-quantproof/
+quanttouchstone/
 ├── apps/
 │   ├── web/                 # Next.js
 │   │   ├── app/[locale]/
@@ -79,7 +79,7 @@ quantproof/
 │   └── api/                 # FastAPI
 │       └── app/{routers,services,auth,llm,db}/
 ├── packages/
-│   └── quantproof/src/quantproof/
+│   └── quanttouchstone/src/quanttouchstone/
 │       ├── indicators/  metrics/  pairs/  portfolio/
 │       ├── backtest/    audit/    montecarlo/
 │       └── synthetic/   sentiment/  tradecheck/
@@ -90,9 +90,9 @@ quantproof/
 ├── config/llm.yaml          # ค่าสำเร็จรูปของผู้ให้บริการ AI และโควตา (ไม่มี key)
 ├── data/
 │   ├── reference/           # รายชื่อดัชนี, override วันหยุด
-│   ├── snapshots/           # ผลของ qp snapshot ห้าม commit
+│   ├── snapshots/           # ผลของ qts snapshot ห้าม commit
 │   └── private/             # รายงาน F-22 แบบหุ้นจริง ห้าม commit
-├── backups/                 # ผลของ qp backup ห้าม commit
+├── backups/                 # ผลของ qts backup ห้าม commit
 ├── db/migrations/
 ├── docs/
 │   ├── specs/               # เอกสารชุดนี้
@@ -105,7 +105,7 @@ quantproof/
 - fixture ของ test อยู่ใน `tests/fixtures/` ของแต่ละแพ็กเกจ ใช้ได้เฉพาะข้อมูลที่แต่งขึ้น ห้ามใส่ราคาจริง
 - CSV ตัวอย่างของ Trade Check อยู่ใน `apps/web/public/samples/`
 
-ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quantproof` ได้ แต่ `quantproof` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
+ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quanttouchstone` ได้ แต่ `quanttouchstone` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
 
 ## 5. ข้อจำกัดของบริการฟรีและทางรับมือ
 ตัวเลขตรวจเมื่อ 22 ธ.ค. 2026 จากหน้าเว็บของผู้ให้บริการหรือบทความเปรียบเทียบ **ต้องยืนยันซ้ำในเฟส 0**
@@ -156,7 +156,7 @@ quantproof/
 1. สร้าง `.env` ถ้ายังไม่มี (ข้อ 9)
 2. เริ่ม Postgres และรอจนพร้อม
 3. รัน migration
-4. รัน `qp demo build --seed 42 --if-needed` ข้ามถ้าชุดเดโมสร้างด้วยโค้ดรุ่นปัจจุบันแล้ว
+4. รัน `qts demo build --seed 42 --if-needed` ข้ามถ้าชุดเดโมสร้างด้วยโค้ดรุ่นปัจจุบันแล้ว
 5. เริ่ม API และ web
 
 ขั้นใดล้มเหลวให้หยุดพร้อมบอกสาเหตุ ห้ามเปิดเว็บที่เดโมว่าง ต้องทำได้โดยไม่มี key และรันซ้ำได้

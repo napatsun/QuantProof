@@ -1,5 +1,5 @@
-# QuantProof
-แพลตฟอร์มวิเคราะห์ตลาดและตรวจสอบ Quantitative Strategy: หลักฐาน หรือแค่โชค
+# QuantTouchstone
+Market analytics and strategy validation. Real edge, or just luck?
 
 สถานะ: กำลังพัฒนา ดู spec ที่ [docs/specs](docs/specs/README.md)
 

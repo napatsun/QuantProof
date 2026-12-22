@@ -9,9 +9,9 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "quantproof",
-    "quantproof-api",
-    "quantproof-pipelines",
+    "quanttouchstone",
+    "quanttouchstone-api",
+    "quanttouchstone-pipelines",
 ]
 
 [[package]]
@@ -841,12 +841,12 @@ wheels = [
 ]
 
 [[package]]
-name = "quantproof"
+name = "quanttouchstone"
 version = "0.1.0"
-source = { editable = "packages/quantproof" }
+source = { editable = "packages/quanttouchstone" }
 
 [[package]]
-name = "quantproof-api"
+name = "quanttouchstone-api"
 version = "0.1.0"
 source = { editable = "apps/api" }
 dependencies = [
@@ -865,7 +865,7 @@ requires-dist = [
 ]
 
 [[package]]
-name = "quantproof-pipelines"
+name = "quanttouchstone-pipelines"
 version = "0.1.0"
 source = { editable = "." }
 

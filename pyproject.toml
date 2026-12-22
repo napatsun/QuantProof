@@ -1,14 +1,14 @@
 # uv workspace root. The root project itself is the `pipelines` package,
-# which provides the `qp` command.
+# which provides the `qts` command.
 [project]
-name = "quantproof-pipelines"
+name = "quanttouchstone-pipelines"
 version = "0.1.0"
-description = "QuantProof scheduled jobs and the qp command"
+description = "QuantTouchstone scheduled jobs and the qts command"
 requires-python = ">=3.15"
 dependencies = []
 
 [project.scripts]
-qp = "pipelines.cli:main"
+qts = "pipelines.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15"]
@@ -34,14 +34,14 @@ yfinance = [
 ]
 
 [tool.uv.workspace]
-members = ["apps/api", "packages/quantproof"]
+members = ["apps/api", "packages/quanttouchstone"]
 
 [tool.uv.build-backend]
 module-name = "pipelines"
 module-root = ""
 
 [tool.pytest]
-testpaths = ["apps/api/tests", "packages/quantproof/tests", "pipelines/tests", "scripts/tests"]
+testpaths = ["apps/api/tests", "packages/quanttouchstone/tests", "pipelines/tests", "scripts/tests"]
 pythonpath = ["scripts"]
 addopts = ["--import-mode=importlib", "--strict-markers", "-rs"] # -rs: say why a test was skipped
 
@@ -58,8 +58,8 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.mypy]
 strict = true
-mypy_path = "scripts:apps/api:packages/quantproof/src"
-files = ["apps/api/app", "packages/quantproof/src", "pipelines", "scripts"]
+mypy_path = "scripts:apps/api:packages/quanttouchstone/src"
+files = ["apps/api/app", "packages/quanttouchstone/src", "pipelines", "scripts"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -67,13 +67,13 @@ module = ["exchange_calendars.*", "pandas.*", "yfinance.*"] # no type informatio
 ignore_missing_imports = true
 
 [tool.importlinter]
-root_packages = ["quantproof", "app", "pipelines"]
+root_packages = ["quanttouchstone", "app", "pipelines"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "quantproof must not know the API, the pipelines, the web or a database"
+name = "quanttouchstone must not know the API, the pipelines, the web or a database"
 type = "forbidden"
-source_modules = ["quantproof"]
+source_modules = ["quanttouchstone"]
 forbidden_modules = [
     # our own packages (`app` is apps/api)
     "app",

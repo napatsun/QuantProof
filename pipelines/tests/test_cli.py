@@ -5,7 +5,7 @@ from pipelines.cli import main
 
 def test_shows_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert main([]) == 0
-    assert "usage: qp" in capsys.readouterr().out
+    assert "usage: qts" in capsys.readouterr().out
 
 
 def test_unknown_command_fails() -> None:
