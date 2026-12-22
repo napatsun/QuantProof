@@ -11,6 +11,7 @@ Run it with its own packages, and keep the Mac awake:
 
 import argparse
 import json
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -29,6 +30,7 @@ RECEIVE_TIMEOUT = 30.0  # silent for this long: count it as a disconnect
 LONG_GAP = 5.0
 RECONNECT_WAITS = (1.0, 2.0, 5.0, 10.0, 30.0)
 DAY_MS = 86_400_000
+OTHER_SERVER = ("1.1.1.1", 443)  # reached without DNS, to tell a local outage from a blocked host
 
 
 @dataclass
@@ -59,13 +61,13 @@ class Stats:
         self.messages += 1
         self.fields = self.fields or names
 
-    def disconnected(self, at: float, reason: str) -> None:
+    def disconnected(self, at: float, reason: str, internet: bool | None = None) -> None:
         if self.connected_at is None:
             self.failed_connections += 1
         else:
             self.longest_connection = max(self.longest_connection, at - self.connected_at)
         self.connected_at = None
-        self.disconnects.append({"at": round(at, 1), "reason": reason})
+        self.disconnects.append({"at": round(at, 1), "reason": reason, "internet": internet})
 
     def finished(self, at: float) -> None:
         """A silence that is still going on at the end counts as a gap too."""
@@ -91,6 +93,14 @@ def describe(error: Exception) -> str:
     return " ".join(str(part) for part in (type(error).__name__, code, status) if part is not None)
 
 
+def internet_works() -> bool:
+    try:
+        with socket.create_connection(OTHER_SERVER, timeout=3):
+            return True
+    except OSError:
+        return False
+
+
 def watch(
     seconds: float,
     clock: Callable[[], float] = time.monotonic,
@@ -105,10 +115,10 @@ def watch(
     failures = 0
     while clock() - start < seconds:
         try:
-            with httpx2.websocket(STREAM_URL, trust_env=False) as socket:
+            with httpx2.websocket(STREAM_URL, trust_env=False) as session:
                 stats.connected(clock() - start)
                 while (now := clock() - start) < seconds:
-                    text = socket.receive_text(timeout=min(RECEIVE_TIMEOUT, seconds - now))
+                    text = session.receive_text(timeout=min(RECEIVE_TIMEOUT, seconds - now))
                     now = clock() - start
                     stats.message(now, sorted(json.loads(text)))
                     failures = 0
@@ -123,9 +133,9 @@ def watch(
             now = clock() - start
             if now >= seconds:
                 break  # the time ran out while waiting for a message
-            stats.disconnected(now, describe(error))
+            stats.disconnected(now, describe(error), internet_works())
             failures += 1
-            sleep(min(reconnect_wait(failures), max(0.0, seconds - now)))
+            sleep(min(reconnect_wait(failures), max(0.0, seconds - (clock() - start))))
     stats.finished(clock() - start)
     return stats
 
