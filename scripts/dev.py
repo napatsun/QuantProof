@@ -122,6 +122,9 @@ def main() -> int:
     except (DevError, OSError) as error:
         print(f"[dev] FAILED: {error}", file=sys.stderr, flush=True)
         return 1
+    except KeyboardInterrupt:  # Ctrl+C before the API and web were started
+        say("cancelled")
+        return 130
     return 0
 
 
