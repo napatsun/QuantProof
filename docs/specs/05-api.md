@@ -7,12 +7,13 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 | สถานะ | วิธีระบุ | ข้อมูลที่เห็น |
 |---|---|---|
 | demo | ไม่มี token + header `X-Demo-Session` (UUID จากเบราว์เซอร์) owner ที่เปิดโหมดเดโมใช้แบบนี้ด้วย | จำลองเท่านั้น |
-| owner | `Authorization: Bearer <JWT>` | จริง ยกเว้น AI ตาม `AI_REAL_DATA_ENABLED` (08 ข้อ 5) |
+| owner | `Authorization: Bearer <JWT>` | จริงใน `local` ส่วน `hosted` มีเฉพาะจำลองและแหล่งราชการ AI ใช้ขอบเขตตาม 08 ข้อ 5 |
 
 - Next.js route `GET /api/token` ตรวจ session แล้วออก JWT HS256 อายุ 10 นาที claims: `sub` (GitHub ID), `role=owner`, `iss`, `aud`, `exp`
 - API ตรวจลายเซ็น, `iss`, `aud`, `exp` แล้วตรวจสิทธิ์ว่า `role=owner` และ `sub == OWNER_GITHUB_ID`
 - **ใบผ่านผู้เยี่ยมชม (เฉพาะ `hosted`):** Next.js route `POST /api/visitor-ticket` ออก JWT HS256 อายุ 10 นาที ลงลายเซ็นด้วย `VISITOR_TICKET_SECRET` claims: `aud=visitor`, `vid`, `ai_region_ok`, `iss`, `exp` แล้วเบราว์เซอร์ส่งใน header `X-Visitor-Ticket` วิธีสร้างอยู่ใน 08 ข้อ 4 ใช้กับการสร้างงาน, Trade Check และ AI เท่านั้น ไม่ให้สิทธิ์ owner
 - **401 กับ 403:** ไม่มี token หรือ token ใช้ไม่ได้ = `401`, token ถูกต้องแต่ `role` ไม่ใช่ owner หรือ `sub` ไม่ตรง = `403 OWNER_ONLY`
+- บทบาท `member` (ผู้ล็อกอินที่ไม่ใช่ owner) เป็นงานเฟส D ใน v1 ทุก token ที่ไม่ใช่ owner ได้ `403`
 - token ผิดหรือหมดอายุตอบ `401` **ห้ามลดสิทธิ์เป็นเดโมเงียบๆ**
 
 ## 2. รูปแบบ
@@ -22,7 +23,7 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 {
   "data": {},
   "meta": {
-    "source": "yfinance",
+    "sources": ["alpaca"],
     "as_of": "2026-12-21T21:00:00Z",
     "freshness": "eod",
     "is_demo": false,
@@ -38,19 +39,21 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 ```
 
 - ผลตอบแทน, yield และน้ำหนักเป็นทศนิยม (`0.0125` = 1.25%) หน้าเว็บเป็นคนจัดรูปแบบ
+- `sources` ใช้รหัสใน 03 ข้อ 1 ค่าที่คำนวณจากหลายแหล่งแสดงทุกแหล่ง เช่น P/E เป็น `["alpaca", "sec_edgar"]`
+- `DIVIDEND_GAP` คืนเมื่อช่วงที่คำนวณอาจขาดงวดปันผล (03 ข้อ 3.5) พร้อม symbol, ช่วงวันที่ และจำนวนงวด
 - ค่าว่างเป็น `null` ห้ามส่ง `NaN` หรือ `Infinity`
 - รายการยาวใช้ `limit` (สูงสุด 1000) และ `cursor`
 
 | HTTP | code |
 |---|---|
 | 400 | `BAD_REQUEST`, `CSV_INVALID` |
-| 401 / 403 | `UNAUTHENTICATED` / `OWNER_ONLY`, `AI_REGION_BLOCKED`, `AI_CONSENT_REQUIRED`, `AI_REAL_DATA_OFF` |
+| 401 / 403 | `UNAUTHENTICATED` / `OWNER_ONLY`, `AI_REGION_BLOCKED`, `AI_CONSENT_REQUIRED`, `AI_REAL_DATA_OFF`, `AI_SOURCE_BLOCKED` |
 | 404 | `NOT_FOUND` |
 | 409 | `CONFLICT` |
 | 413 | `FILE_TOO_LARGE` |
 | 422 | `VALIDATION`, `RF_REQUIRED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_DATA` |
 | 429 | `RATE_LIMITED`, `QUEUE_FULL`, `AI_VISITOR_LIMIT`, `AI_DAILY_QUOTA`, `AI_BUSY` |
-| 502 / 503 | `PROVIDER_ERROR` / `WARMING_UP`, `AI_DISABLED` |
+| 502 / 503 / 504 | `PROVIDER_ERROR` / `WARMING_UP`, `AI_DISABLED`, `AI_NOT_CHECKED` / `AI_TIMEOUT` |
 
 ## 3. Endpoint
 
@@ -62,9 +65,10 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 |---|---|
 | 1 | `/markets/heatmap`, `/instruments/search`, `/instruments/{id}`, `/instruments/{id}/prices`, `/strategies`, `/families`, `/backtests`, `/audits`, `/montecarlo`, `/tradecheck`, `/jobs` และหมวดระบบ |
 | 2 | `/pairs`, `/portfolio`, `/portfolios`, `/sharpe` |
-| 3 | `/markets` ที่เหลือ, `/commodities`, `/instruments/{id}/quote`, `/instruments/compare`, `/events`, `/watchlists`, `/alerts`, `/alert-events`, `/demo` |
+| 3 | `/markets` ที่เหลือ, `/instruments/{id}/quote`, `/instruments/compare`, `/events`, `/watchlists`, `/alerts`, `/alert-events`, `/demo` |
 | 4 | `/ai`, `/news` |
 | 5 | `/forward` |
+| พัก | `/commodities/thai-gold` ไม่สร้างจนกว่าจะมีแหล่งราคา USD/oz (03 ข้อ 4) |
 
 ### ตลาด
 | Method | Path | สิทธิ์ | หมายเหตุ |
@@ -74,15 +78,14 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 | POST | `/markets/{universe}/refresh` | O | รีเฟรชถ้าเก่ากว่า 15 นาที |
 | GET | `/markets/clock` | D O | F-03 เวลาตลาดเป็นข้อเท็จจริง แสดงจริงได้ทุกคน |
 | GET | `/markets/sentiment?kind=&days=` | D O | F-06 |
-| GET | `/commodities/thai-gold` | O | ราคาประกาศหรือประมาณ |
 
 ### สินทรัพย์
 | Method | Path | สิทธิ์ | หมายเหตุ |
 |---|---|---|---|
 | GET | `/instruments/search?q=` | D O | |
-| GET | `/instruments/{id}` | D O | ข้อมูล + fundamentals |
+| GET | `/instruments/{id}` | D O | ข้อมูล + fundamentals + ช่วงที่อาจขาดปันผล |
 | GET | `/instruments/{id}/prices?from=&to=&indicators=ema50,rsi14` | D O | |
-| GET | `/instruments/{id}/quote` | O | |
+| GET | `/instruments/{id}/quote` | O | หุ้นและ ETF สหรัฐ สินทรัพย์อื่นคืนราคาปิดล่าสุดพร้อม `freshness: eod` |
 | GET | `/instruments/compare?ids=1,2,3&from=&rf_annual=` | D O | 2–5 ตัว |
 | GET | `/events?from=&to=&type=&watchlist=` | D O | F-09 |
 
@@ -120,19 +123,19 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 - ผลตัวอย่างกลาง (`session_id` เป็น `NULL`, 03 ข้อ 10) อ่านด้วย `id` ได้ทุกคน แต่ไม่อยู่ในรายการและไม่นับ trial
 
 ### Owner
-CRUD: `/watchlists`, `/portfolios`, `/alerts`, forward test: `GET /forward`, `POST /forward` (`run_id` ของหุ้นเท่านั้น สินทรัพย์อื่นตอบ `422`), `POST /forward/{run_id}/stop` และ `GET /alert-events`, `POST /alert-events/{id}/read`, `POST /alerts/{id}/test`, `POST /families/{id}/hide`
+CRUD: `/watchlists`, `/portfolios`, `/alerts`, forward test: `GET /forward`, `POST /forward` (`run_id` ของหุ้นสหรัฐเท่านั้น สินทรัพย์อื่นตอบ `422`), `POST /forward/{run_id}/stop` และ `GET /alert-events`, `POST /alert-events/{id}/read`, `POST /alerts/{id}/test`, `POST /families/{id}/hide`
 
 เดโมใช้ `GET /demo/alerts` และ `GET /demo/watchlists` ซึ่งคืนตัวอย่างคงที่ ส่วนพอร์ตเดโมส่งน้ำหนักมากับคำขอและไม่บันทึก
 
 ### AI
 | Method | Path | สิทธิ์ | หมายเหตุ |
 |---|---|---|---|
-| GET | `/ai/status` | D O | เปิดอยู่ไหม, `data_scope`, ชื่อโมเดล, เวลารีเซ็ต, จำนวนที่เหลือ (ผู้เยี่ยมชมแนบใบผ่านถ้ามี) |
+| GET | `/ai/status` | D O | เปิดอยู่ไหมและเหตุผลถ้าปิด, `data_scope` สูงสุดที่ใช้ได้, แหล่งที่อ่านได้, ผู้ให้บริการและชื่อโมเดล, `evaluated`, เวลารีเซ็ต, จำนวนที่เหลือ (ผู้เยี่ยมชมแนบใบผ่านถ้ามี) |
 | GET | `/ai/examples` | D O | คำตอบที่บันทึกไว้ ไม่ใช้โควตา |
 | POST | `/ai/chat` | D O | SSE เฟส 4 เฉพาะ owner ผู้เยี่ยมชมได้ `AI_DISABLED` จนกว่า `AI_VISITOR_ENABLED=true` แล้วต้องมี `X-Visitor-Ticket` |
-| GET | `/news?symbol=` | D O | เดโมเป็นข่าวสมมติ |
+| GET | `/news?symbol=` | D O | เดโมเป็นข่าวสมมติ owner เป็นข่าวจริงจาก Finnhub พร้อม `published_at` และ `analyzable: false` |
 | GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ |
-| POST | `/news/{id}/analyze` | O | ถ้ามีผลอยู่แล้วคืนของเดิม ไม่เรียกซ้ำ `AI_REAL_DATA_ENABLED=false` ตอบ `403 AI_REAL_DATA_OFF` |
+| POST | `/news/{id}/analyze` | O | เฉพาะข่าวจำลอง ถ้ามีผลอยู่แล้วคืนของเดิม ไม่เรียกซ้ำ ข่าวจริงตอบ `403 AI_SOURCE_BLOCKED` เสมอ ไม่ว่าสวิตช์ใดเปิด |
 
 ```json
 POST /api/v1/ai/chat
@@ -140,9 +143,12 @@ POST /api/v1/ai/chat
   "locale": "th",
   "message": "เทียบความเสี่ยงของ DM01 กับ DM02",
   "history": [{"role": "user", "text": "…"}, {"role": "assistant", "text": "…"}],
+  "data_scope": "demo",
   "consent_version": "2026-12-22"
 }
 ```
+`data_scope` คือขอบเขตที่บทสนทนาเริ่มไว้: `demo` ใช้ได้เสมอ ส่วน `real` ใช้ได้เมื่อครบเงื่อนไขใน 08 ข้อ 5 ไม่เช่นนั้นตอบ `403 AI_REAL_DATA_OFF` โดยไม่เรียก LLM ผู้เรียกจึงขอให้แคบลงได้ แต่ขยายเองไม่ได้
+
 API ไม่รับชื่อโมเดล, key, system prompt หรือค่า temperature จากผู้เรียก ฟิลด์ที่ไม่รู้จักตอบ `422`
 
 ### ระบบ
@@ -153,12 +159,12 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 ใช้กับทุกคำขอ: ฟิลด์ที่ไม่รู้จักตอบ `422 VALIDATION`, `seed` เริ่มต้น 42, `start` กับ `end` ต้องส่งทั้งคู่หรือไม่ส่งเลย ไม่เช่นนั้นตอบ `422 VALIDATION`, ค่าเกินเพดานใน 02 ข้อ 6 ตอบ `422 LIMIT_EXCEEDED` คำสั่ง CLI ใช้ชื่อฟิลด์และค่าตั้งต้นชุดเดียวกัน
 
 ### 4.1 `rf`
-`{"series": "IRX"}` หรือ `{"annual": 0.02}` โดย `annual` อยู่ระหว่าง −0.05 ถึง 0.25
+`{"series": "UST13W"}` หรือ `{"annual": 0.02}` โดย `annual` อยู่ระหว่าง −0.05 ถึง 0.25
 
-| กรณี | ถ้าไม่ส่ง | ส่ง `series: IRX` |
+| กรณี | ถ้าไม่ส่ง | ส่ง `series: UST13W` |
 |---|---|---|
-| สินทรัพย์หรือพอร์ตสกุล USD | ใช้ `IRX` | ได้ |
-| สกุล THB | ใช้ `RF_THB_ANNUAL` ถ้าเจ้าของกรอกไว้ ไม่เช่นนั้น `422 RF_REQUIRED` | `422 VALIDATION` |
+| สินทรัพย์หรือพอร์ตสกุล USD | ใช้ `UST13W` | ได้ |
+| สกุล THB (พอร์ตฐานบาท ส่วนหุ้นไทยพัก) | ใช้ `RF_THB_ANNUAL` ถ้าเจ้าของกรอกไว้ ไม่เช่นนั้น `422 RF_REQUIRED` | `422 VALIDATION` |
 | เดโม | ใช้ `{"annual": 0.02}` | `422 VALIDATION` |
 
 - response ต้องบอกค่า `rf` ที่ใช้เสมอ และหน้าเว็บแสดงค่านั้น
@@ -230,7 +236,7 @@ POST /api/v1/backtests
   "grid": {"fast": [10, 20, 30], "slow": [50, 100, 150]},
   "start": "2022-01-03", "end": "2026-12-18",
   "costs": {"commission_bps": 0, "slippage_bps": 5},
-  "rf": {"series": "IRX"},
+  "rf": {"series": "UST13W"},
   "seed": 42
 }
 ```
@@ -246,7 +252,7 @@ POST /api/v1/backtests
 {"data": {
   "start": "2022-01-03", "end": "2026-12-18",
   "costs": {"commission_bps": 0, "slippage_bps": 5},
-  "rf": {"series": "IRX"}, "rf_source": "series",
+  "rf": {"series": "UST13W"}, "rf_source": "series",
   "configs": 1, "configs_dropped": 0,
   "n_trials_now": 9, "trials_to_add": 16, "trials_from_sensitivity": 15,
   "blocking": []
@@ -279,19 +285,19 @@ POST /api/v1/backtests
 |---|---|
 | `status` | `{"stage":"thinking"}` |
 | `tool_start` | `{"id":"T1","name":"get_technicals","args":{…}}` |
-| `tool_end` | `{"id":"T1","ok":true,"summary":"…"}` |
+| `tool_end` | `{"id":"T1","ok":true,"summary":"…"}` หรือ `{"id":"T1","ok":false,"code":"AI_SOURCE_BLOCKED","sources":["alpaca"]}` |
 | `delta` | `{"text":"…"}` |
-| `final` | `{"citations":[…],"number_check":"passed","remaining_questions":3}` |
+| `final` | `{"citations":[…],"claims":[…],"number_check":"passed","model":"…","remaining_questions":3}` รูปแบบของ `claims` อยู่ใน 08 ข้อ 9 |
 | `error` | `{"code":"AI_DAILY_QUOTA","resets_at":"…"}` |
 
-ตรวจสิทธิ์และโควตาให้เสร็จก่อนเปิด stream จึงตอบเป็น HTTP status ปกติได้ ส่วน event `error` ใช้กับปัญหาที่เกิดกลางทาง
+ตรวจสิทธิ์และโควตาให้เสร็จก่อนเปิด stream จึงตอบเป็น HTTP status ปกติได้ ส่วน event `error` ใช้กับปัญหาที่เกิดกลางทาง ได้แก่ `AI_TIMEOUT`, `AI_CONTEXT_LIMIT` (ข้อมูลเกิน context), `AI_OUTPUT_LIMIT` (คำตอบยาวเกินเพดาน), `AI_DAILY_QUOTA`, `AI_BUSY` และ `PROVIDER_ERROR` (08 ข้อ 6)
 
 ## 8. เพดานการเรียก
 
 | เพดาน | `local` | `hosted` |
 |---|---|---|
 | ต่อนาที | ใช้ | ใช้ |
-| โควตา AI รายวันของ `owner` และ `news` (08 ข้อ 3) | **ใช้** เพราะเป็นโควตาของ key | ใช้ |
+| โควตา AI รายวันของ `owner` (08 ข้อ 3) | **ใช้** เพราะเป็นโควตาของ key | ใช้ |
 | รายวันต่อผู้เยี่ยมชม (`vid`) | ไม่ใช้ | ใช้ |
 
 ใน `local` ไม่มี `vid` ให้นับเพดานต่อนาทีของเดโมด้วย `X-Demo-Session`
