@@ -8,5 +8,6 @@ export default function config(phase: string): NextConfig {
   if (phase === PHASE_DEVELOPMENT_SERVER || phase === PHASE_PRODUCTION_SERVER) {
     checkEnvironment(process.env);
   }
-  return {};
+  // Do not let `next dev` write an AGENTS.md into the repo.
+  return { agentRules: false, experimental: { agentUpgrade: false } };
 }
