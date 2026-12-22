@@ -1,0 +1,91 @@
+# ---------- Secrets ----------
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.import_linter_cache/
+.hypothesis/
+.ipynb_checkpoints/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ---------- Node / Next.js / Playwright ----------
+node_modules/
+.pnpm-store/
+.next/
+/apps/web/out/
+.vercel/
+next-env.d.ts
+*.tsbuildinfo
+.eslintcache
+coverage/
+playwright-report/
+blob-report/
+test-results/
+playwright/.auth/
+npm-debug.log*
+pnpm-debug.log*
+
+# ---------- Market data and exports ----------
+# Real prices, portfolios and trade histories must never be committed.
+/data/raw/
+/data/snapshots/
+/snapshots/
+*.csv
+*.parquet
+*.feather
+*.xlsx
+
+# Data files the specs require in the repo
+!/data/reference/**/*.csv
+!**/fixtures/**/*.csv
+!**/fixtures/**/*.parquet
+!/apps/web/public/samples/**/*.csv
+
+# ---------- Local databases, Docker volumes and backups ----------
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+*.dump
+*.sql.gz
+*.bak
+pgdata/
+postgres-data/
+/backups/
+compose.override.yml
+compose.override.yaml
+docker-compose.override.yml
+docker-compose.override.yaml
+
+# ---------- Logs, caches and temporary files ----------
+*.log
+.cache/
+tmp/
+
+# ---------- macOS and editors ----------
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json

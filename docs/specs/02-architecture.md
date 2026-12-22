@@ -1,0 +1,199 @@
+# 02: Architecture
+
+## 1. ภาพรวม
+
+### โหมดรัน
+
+| | `local` (ค่าเริ่มต้น ใช้ในเฟส 0–5) | `hosted` (เฟส D เมื่อพร้อมเปิดจริง) |
+|---|---|---|
+| Web, API | `make dev` ผูกกับ `127.0.0.1` เท่านั้น | Vercel, Render |
+| ฐานข้อมูล | Postgres ใน Docker ผูก port แบบ `127.0.0.1:5432:5432` | Neon |
+| งานตามเวลา | `qp daily` สั่งเองหรือตั้งเวลาในเครื่อง | GitHub Actions |
+| เพดานคำนวณ | คอลัมน์ขวาของข้อ 6 | คอลัมน์ซ้ายของข้อ 6 |
+| ผู้เยี่ยมชม | ใครก็ได้ที่โคลน repo แล้วเปิดเดโม | ทุกคน |
+
+ตั้งด้วย `RUN_MODE` โค้ดชุดเดียวกันทั้งสองโหมด ห้ามมีทางลัดข้ามการล็อกอินใน `local` เดโมต้องเปิดได้โดยไม่มี key หรือบัญชีใดเลย แผนภาพข้างล่างเป็นโหมด `hosted`
+
+```
+                 ┌──────────────────────────────┐
+  ผู้ใช้ ───────▶│ Next.js (Vercel Hobby)        │
+    │            │ UI, ล็อกอิน GitHub, ออก JWT   │
+    │            │ และใบผ่านของผู้เยี่ยมชม      │
+    │            └──────────────────────────────┘
+    │  Bearer JWT (owner) หรือไม่มี token (demo)
+    ▼
+  ┌──────────────────────────────┐      ┌─────────────────┐
+  │ FastAPI (Render Free)         │─────▶│ Postgres (Neon) │
+  │ API, งานคำนวณสั้น, AI loop    │      └────────▲────────┘
+  └──────┬───────────────────────┘               │
+         │ Finnhub, Gemini (key ของระบบ)         │
+                                                 │
+  ┌──────────────────────────────┐               │
+  │ GitHub Actions (ตามเวลา)      │───────────────┤
+  │ ดึงข้อมูล, แจ้งเตือน, งานหนัก │               │
+  └──────────────────────────────┘               │
+  ┌──────────────────────────────┐               │
+  │ CLI บนเครื่องเจ้าของ (สำรอง)  │───────────────┘
+  └──────────────────────────────┘
+
+  BTC สด: เบราว์เซอร์ของ owner ต่อ WebSocket กับแหล่งข้อมูลโดยตรง
+```
+
+เบราว์เซอร์เรียก FastAPI โดยตรง ไม่ผ่าน Next.js เพื่อไม่ให้งานยาวหรือ streaming ชนเวลาจำกัดของ function
+
+## 2. หลักการ
+1. **`quantproof` เป็น Python package ที่ไม่รู้จักเว็บหรือฐานข้อมูล** รับ DataFrame คืนผลลัพธ์ API, Actions, CLI และ test ใช้โค้ดชุดเดียวกัน
+2. **Adapter ทุกแหล่งข้อมูล** เปลี่ยน yfinance เป็น SETSMART ได้โดยไม่แตะ core
+3. **คำนวณล่วงหน้าให้มากที่สุด** API อ่านผลจากฐานข้อมูล
+4. **ทำซ้ำได้** ทุกผลเก็บ config, seed, เวอร์ชันโค้ด และ hash ของข้อมูล
+
+## 3. เทคโนโลยี
+
+| ส่วน | เลือก | หมายเหตุ |
+|---|---|---|
+| Web | Next.js (App Router), TypeScript strict | |
+| UI | Tailwind CSS, shadcn/ui | token สีใน 09 |
+| กราฟราคา | TradingView Lightweight Charts | ต้องแสดงเครดิตตาม license |
+| กราฟอื่น | Apache ECharts | treemap, heatmap, fan, frontier |
+| ตาราง | TanStack Table + Virtual | |
+| ดึงข้อมูล | TanStack Query | |
+| ภาษา/ธีม | next-intl, next-themes | |
+| ล็อกอิน | Auth.js + GitHub | จำกัดด้วย GitHub user ID |
+| API | FastAPI, Pydantic, SQLAlchemy, Alembic | driver ฐานข้อมูลคือ psycopg 3 |
+| คำนวณ | NumPy, pandas, SciPy, statsmodels, arch, scikit-learn | โหลดเฉพาะเมื่อใช้ |
+| ปฏิทินตลาด | exchange_calendars + override เอง | |
+| ทดสอบ | pytest, Hypothesis, Vitest, Playwright | |
+| จัดการแพ็กเกจ | uv (Python), pnpm (Node) | commit lockfile |
+
+ใช้เวอร์ชันเสถียรล่าสุด ณ วันเริ่มเฟส 0 แล้วล็อกใน lockfile ไม่อัปเกรดกลางเฟส
+
+## 4. โครง repo
+
+```
+quantproof/
+├── apps/
+│   ├── web/                 # Next.js
+│   │   ├── app/[locale]/
+│   │   ├── components/
+│   │   ├── lib/api/         # client สร้างจาก OpenAPI
+│   │   └── messages/{th,en}.json
+│   └── api/                 # FastAPI
+│       └── app/{routers,services,auth,llm,db}/
+├── packages/
+│   └── quantproof/src/quantproof/
+│       ├── indicators/  metrics/  pairs/  portfolio/
+│       ├── backtest/    audit/    montecarlo/
+│       └── synthetic/   sentiment/  tradecheck/
+├── pipelines/
+│   ├── providers/           # adapter แหล่งข้อมูล
+│   ├── jobs/                # ingest, alerts, pair scan
+│   └── cli.py
+├── config/llm.yaml          # โมเดลและโควตา AI (ไม่มี key)
+├── data/
+│   ├── reference/           # รายชื่อดัชนี, override วันหยุด
+│   └── snapshots/           # ผลของ qp snapshot ห้าม commit
+├── backups/                 # ผลของ qp backup ห้าม commit
+├── db/migrations/
+├── docs/
+│   ├── specs/               # เอกสารชุดนี้
+│   ├── decisions/           # ผลเฟส 0 และการตัดสินใจ
+│   └── runbooks/            # วิธีตั้งเวลา, กู้ข้อมูล, key หลุด
+├── scripts/                 # สร้าง .env ครั้งแรก
+└── .github/workflows/
+```
+
+- fixture ของ test อยู่ใน `tests/fixtures/` ของแต่ละแพ็กเกจ ใช้ได้เฉพาะข้อมูลที่แต่งขึ้น ห้ามใส่ราคาจริง
+- CSV ตัวอย่างของ Trade Check อยู่ใน `apps/web/public/samples/`
+
+ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quantproof` ได้ แต่ `quantproof` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
+
+## 5. ข้อจำกัดของบริการฟรีและทางรับมือ
+ตัวเลขตรวจเมื่อ 22 ธ.ค. 2026 จากหน้าเว็บของผู้ให้บริการหรือบทความเปรียบเทียบ **ต้องยืนยันซ้ำในเฟส 0**
+
+| บริการ | ข้อจำกัด | ผลต่อการออกแบบ |
+|---|---|---|
+| Render Free | 512 MB, 0.1 CPU, หลับหลังไม่มีการใช้ 15 นาที ตื่นราว 1 นาที, bandwidth 5 GB/เดือน เกินแล้วคิดเงินถ้าผูกบัตร หรือหยุดบริการถ้าไม่ผูก | จำกัดขนาดงาน, หน้า "กำลังปลุกเซิร์ฟเวอร์", บีบอัด response, **ห้ามผูกบัตร** |
+| Neon Free | 1 GB ต่อโปรเจ็คต์, 100 CU-hours/เดือน, ข้อมูลขาออก 5 GB/เดือน, หลับหลัง 5 นาทีแล้วตื่นเอง | เก็บเฉพาะรายวัน, ห้าม poll ฐานข้อมูลตลอดเวลา |
+| Vercel Hobby | ใช้ส่วนตัวไม่ใช่เชิงพาณิชย์ | ห้ามโฆษณาหรือเก็บเงิน |
+| GitHub Actions | repo สาธารณะฟรี, schedule อาจช้าหลายชั่วโมง, หยุดเองหลัง repo ไม่มีความเคลื่อนไหว 60 วัน | งานต้องรันซ้ำและไล่เก็บย้อนหลังได้ |
+| Gemini Free | โควตาต่อ project ไม่ใช่ต่อ key, ตัวเลขดูได้ใน AI Studio, ข้อมูลอาจถูกใช้พัฒนาโมเดล | โควตารวมรายวันในฐานข้อมูล (08 ข้อ 3), เดโมไม่ส่งข้อมูลจริง |
+| Resend Free | 100 ฉบับ/วัน, ไม่มีโดเมนส่งได้เฉพาะอีเมลเจ้าของบัญชี | แจ้งเตือนเฉพาะ owner |
+
+ไม่เลือก Supabase เพราะแบบฟรีหยุดโปรเจ็คต์หลังไม่ใช้ 1 สัปดาห์และต้องเปิดเอง ไม่เลือก Hugging Face Spaces เพราะ Docker Space ต้องใช้แผนเสียเงินแล้ว
+
+## 6. งบการคำนวณ
+
+| งาน | `hosted` บน Render | `local` / GitHub Actions |
+|---|---|---|
+| Bootstrap / permutation | 2,000 รอบ × ไม่เกิน 1,260 วัน | 10,000 รอบ × 2,520 วัน |
+| CSCV (PBO) | 10 ช่วง (252 แบบ) | 16 ช่วง (12,870 แบบ) |
+| Parameter grid | 100 ชุด | 2,000 ชุด |
+| Portfolio | 20 สินทรัพย์ | 100 สินทรัพย์ |
+| Synthetic market (รัน audit ซ้ำทั้งชุด ใช้ `g2_cuts = sample` ใน `hosted`) | 20 ตลาด | 200 ตลาด |
+| สแกนคู่หุ้น | ไม่อนุญาต อ่านผลที่คำนวณไว้ | ทั้ง sector |
+
+- คำขอเกินเพดานได้ `422 LIMIT_EXCEEDED` พร้อมคำสั่ง CLI ที่รันเองได้ ห้ามตัดช่วงเวลาให้เองเงียบๆ
+- จำนวนวันนับเฉพาะช่วงที่วัดผล ไม่รวม warm-up
+- ใน `hosted` RAM ของ API ต้องไม่เกิน 400 MB งาน Monte Carlo ทำเป็นก้อนละไม่เกิน 500 เส้นทาง
+
+## 7. งานเบื้องหลังใน API
+- งานที่คาดว่าเกิน 5 วินาทีสร้างแถวใน `jobs` แล้วตอบ `202` พร้อม `job_id`
+- worker 1 ตัวใน process ทำทีละงาน ความยาวคิวสูงสุด 5 เกินแล้วตอบ `429`
+- หน้าเว็บถามสถานะทุก 2 วินาที หลัง 30 วินาทีเปลี่ยนเป็นทุก 5 วินาที
+- เมื่อ API เริ่มทำงานใหม่ งานที่ค้าง `running` เปลี่ยนเป็น `interrupted` ให้กดรันใหม่ได้
+
+## 8. สภาพแวดล้อม
+
+| | ฐานข้อมูล | ข้อมูล |
+|---|---|---|
+| Local | Postgres ผ่าน Docker Compose | จำลอง (demo) และจริงเมื่อ owner ล็อกอินและรัน ingest |
+| CI | Postgres service container | fixture เท่านั้น ไม่เรียก API ภายนอก |
+| Hosted (เฟส D) | Neon | จริง (owner) / จำลอง (demo) |
+
+คำสั่งเดียวเริ่มระบบ local: `make dev` ทำตามลำดับ
+1. สร้าง `.env` ถ้ายังไม่มี (ข้อ 9)
+2. เริ่ม Postgres และรอจนพร้อม
+3. รัน migration
+4. รัน `qp demo build --seed 42 --if-needed` ข้ามถ้าชุดเดโมสร้างด้วยโค้ดรุ่นปัจจุบันแล้ว
+5. เริ่ม API และ web
+
+ขั้นใดล้มเหลวให้หยุดพร้อมบอกสาเหตุ ห้ามเปิดเว็บที่เดโมว่าง ต้องทำได้โดยไม่มี key และรันซ้ำได้
+
+## 9. ตัวแปรสภาพแวดล้อม
+
+| ชื่อ | ใช้ที่ | ความหมาย |
+|---|---|---|
+| `RUN_MODE` | web, api | `local` หรือ `hosted` |
+| `DATABASE_URL` | api, actions | Postgres ใช้รูปแบบ `postgresql+psycopg://` |
+| `API_JWT_SECRET` | web, api | สุ่มอย่างน้อย 32 ไบต์ |
+| `AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | web | Auth.js |
+| `OWNER_GITHUB_ID` | web, api | เลข ID ไม่ใช่ชื่อผู้ใช้ |
+| `WEB_ORIGIN` | api | CORS |
+| `NEXT_PUBLIC_API_URL` | web | ที่อยู่ API |
+| `FINNHUB_API_KEY` | api, actions | ข้อมูลหุ้นสหรัฐ |
+| `RESEND_API_KEY`, `ALERT_EMAIL_TO` | actions, api | อีเมล |
+| `DISCORD_WEBHOOK_URL` | actions, api | Discord |
+| `SETSMART_API_KEY` | actions | ว่างไว้ก่อน |
+| `RF_THB_ANNUAL` | api, CLI, actions | อัตราปลอดความเสี่ยงของ THB ต่อปีที่เจ้าของกรอกเอง เช่น `0.015` ว่างได้ ไม่มีค่าตั้งต้น (06 ข้อ 3) |
+| `LLM_API_KEY` | api, actions | key ของระบบ ห้ามขึ้นต้นด้วย `NEXT_PUBLIC_` และห้ามใส่ใน Vercel |
+| `AI_ENABLED`, `AI_VISITOR_ENABLED` | api, actions | สวิตช์ปิด AI ทั้งหมด / เฉพาะผู้เยี่ยมชม ตัวหลังเริ่มต้นเป็น `false` |
+| `AI_REAL_DATA_ENABLED` | api, actions | ให้ AI ใช้ข้อมูลตลาดจริงได้ เริ่มต้น `false` ค่าว่างหรือค่าที่ไม่รู้จักถือเป็น `false` เปิดได้หลังตรวจเงื่อนไขแหล่งข้อมูลแล้วเท่านั้น (08 ข้อ 5) |
+| `VISITOR_TICKET_SECRET` | web, api | ลงลายเซ็นใบผ่านผู้เยี่ยมชม คนละค่ากับ `API_JWT_SECRET` |
+| `VISITOR_HASH_SECRET` | web | ใช้แปลง IP เป็นรหัส |
+| `BACKUP_PASSPHRASE` | CLI, actions | เข้ารหัสไฟล์สำรอง |
+
+ตอนรันบนเครื่องเก็บใน `.env` ที่ `.gitignore` กันไว้ และมี `.env.example` ที่ไม่มีค่าจริง
+
+**secret ตอนรันครั้งแรก**
+- `make dev` สร้าง `.env` จาก `.env.example` ถ้ายังไม่มี แล้วสุ่มค่าอย่างน้อย 32 ไบต์ใส่ `API_JWT_SECRET` และ `AUTH_SECRET` ที่ว่างอยู่ ห้ามเขียนทับค่าที่มีแล้ว และห้ามพิมพ์ค่าออกจอ
+- `.env.example` เว้นช่อง secret ว่าง ห้ามใส่ค่าตั้งต้น เพราะ repo เป็นสาธารณะ ใครรู้ค่าก็ปลอม token ของ owner ได้
+- web และ API ไม่ยอมเริ่มถ้า secret ที่ต้องใช้ว่างหรือสั้นกว่า 32 ไบต์ ทั้งสองโหมด ส่วน `VISITOR_TICKET_SECRET` และ `VISITOR_HASH_SECRET` บังคับเฉพาะ `hosted`
+- ไม่ตั้ง `OWNER_GITHUB_ID` หรือค่าของ GitHub OAuth ระบบต้องเปิดเดโมได้ แต่ปฏิเสธการล็อกอินทุกคน ห้ามถือว่าค่าว่างตรงกับใคร
+- รหัสผ่าน Postgres ใน Docker เป็นค่าสำหรับพัฒนาได้ เพราะ port ผูกกับ `127.0.0.1`
+
+ถ้า `LLM_API_KEY` ว่าง ระบบส่วนอื่นต้องทำงานได้ปกติ และหน้า AI แสดงตัวอย่างที่บันทึกไว้
+
+## 10. Observability
+- log เป็น JSON มี `request_id`, เส้นทาง, เวลา, สถานะ ห้ามมี header หรือเนื้อหาแชท
+- `GET /healthz` ไม่แตะฐานข้อมูล, `GET /readyz` ตรวจฐานข้อมูล
+- งานตามเวลาทุกครั้งเขียน `ingest_runs` ล้มเหลวแล้วแจ้ง Discord
