@@ -8,7 +8,8 @@
 |---|---|---|
 | Web, API | `make dev` ผูกกับ `127.0.0.1` เท่านั้น | Vercel, Render |
 | ฐานข้อมูล | Postgres ใน Docker ผูก port แบบ `127.0.0.1:5432:5432` | Neon |
-| งานตามเวลา | `qp daily` สั่งเองหรือตั้งเวลาในเครื่อง | GitHub Actions |
+| งานตามเวลา | `qp daily` สั่งเองหรือตั้งเวลาในเครื่อง | GitHub Actions เฉพาะแหล่งราชการ |
+| ข้อมูลตลาดจริง (Alpaca, Finnhub) | มี เฉพาะ owner | **ไม่มี** ใช้ข้อมูลจำลองและแหล่งราชการ (SEC EDGAR, กระทรวงการคลังสหรัฐ, ECB, Fed) |
 | เพดานคำนวณ | คอลัมน์ขวาของข้อ 6 | คอลัมน์ซ้ายของข้อ 6 |
 | ผู้เยี่ยมชม | ใครก็ได้ที่โคลน repo แล้วเปิดเดโม | ทุกคน |
 
@@ -26,24 +27,22 @@
   │ FastAPI (Render Free)         │─────▶│ Postgres (Neon) │
   │ API, งานคำนวณสั้น, AI loop    │      └────────▲────────┘
   └──────┬───────────────────────┘               │
-         │ Finnhub, Gemini (key ของระบบ)         │
+         │ ผู้ให้บริการ AI                       │
                                                  │
   ┌──────────────────────────────┐               │
-  │ GitHub Actions (ตามเวลา)      │───────────────┤
-  │ ดึงข้อมูล, แจ้งเตือน, งานหนัก │               │
-  └──────────────────────────────┘               │
-  ┌──────────────────────────────┐               │
-  │ CLI บนเครื่องเจ้าของ (สำรอง)  │───────────────┘
+  │ GitHub Actions (ตามเวลา)      │───────────────┘
+  │ แหล่งราชการ, calibration      │
   └──────────────────────────────┘
 
-  BTC สด: เบราว์เซอร์ของ owner ต่อ WebSocket กับแหล่งข้อมูลโดยตรง
+  แยกต่างหาก: เครื่องเจ้าของ (local) มี Postgres ของตัวเอง
+  เก็บข้อมูล Alpaca และ Finnhub และส่งแจ้งเตือนหุ้นจริง ไม่เชื่อมกับ Neon
 ```
 
 เบราว์เซอร์เรียก FastAPI โดยตรง ไม่ผ่าน Next.js เพื่อไม่ให้งานยาวหรือ streaming ชนเวลาจำกัดของ function
 
 ## 2. หลักการ
 1. **`quantproof` เป็น Python package ที่ไม่รู้จักเว็บหรือฐานข้อมูล** รับ DataFrame คืนผลลัพธ์ API, Actions, CLI และ test ใช้โค้ดชุดเดียวกัน
-2. **Adapter ทุกแหล่งข้อมูล** เปลี่ยน yfinance เป็น SETSMART ได้โดยไม่แตะ core
+2. **Adapter ทุกแหล่งข้อมูล** เปลี่ยน Alpaca เป็นแหล่งอื่น หรือเพิ่ม SETSMART ได้โดยไม่แตะ core
 3. **คำนวณล่วงหน้าให้มากที่สุด** API อ่านผลจากฐานข้อมูล
 4. **ทำซ้ำได้** ทุกผลเก็บ config, seed, เวอร์ชันโค้ด และ hash ของข้อมูล
 
@@ -86,12 +85,13 @@ quantproof/
 │       └── synthetic/   sentiment/  tradecheck/
 ├── pipelines/
 │   ├── providers/           # adapter แหล่งข้อมูล
-│   ├── jobs/                # ingest, alerts, pair scan
+│   ├── jobs/                # ingest, alerts, pair scan, purge
 │   └── cli.py
-├── config/llm.yaml          # โมเดลและโควตา AI (ไม่มี key)
+├── config/llm.yaml          # ค่าสำเร็จรูปของผู้ให้บริการ AI และโควตา (ไม่มี key)
 ├── data/
 │   ├── reference/           # รายชื่อดัชนี, override วันหยุด
-│   └── snapshots/           # ผลของ qp snapshot ห้าม commit
+│   ├── snapshots/           # ผลของ qp snapshot ห้าม commit
+│   └── private/             # รายงาน F-22 แบบหุ้นจริง ห้าม commit
 ├── backups/                 # ผลของ qp backup ห้าม commit
 ├── db/migrations/
 ├── docs/
@@ -116,7 +116,9 @@ quantproof/
 | Neon Free | 1 GB ต่อโปรเจ็คต์, 100 CU-hours/เดือน, ข้อมูลขาออก 5 GB/เดือน, หลับหลัง 5 นาทีแล้วตื่นเอง | เก็บเฉพาะรายวัน, ห้าม poll ฐานข้อมูลตลอดเวลา |
 | Vercel Hobby | ใช้ส่วนตัวไม่ใช่เชิงพาณิชย์ | ห้ามโฆษณาหรือเก็บเงิน |
 | GitHub Actions | repo สาธารณะฟรี, schedule อาจช้าหลายชั่วโมง, หยุดเองหลัง repo ไม่มีความเคลื่อนไหว 60 วัน | งานต้องรันซ้ำและไล่เก็บย้อนหลังได้ |
-| Gemini Free | โควตาต่อ project ไม่ใช่ต่อ key, ตัวเลขดูได้ใน AI Studio, ข้อมูลอาจถูกใช้พัฒนาโมเดล | โควตารวมรายวันในฐานข้อมูล (08 ข้อ 3), เดโมไม่ส่งข้อมูลจริง |
+| Gemini Free | 15 ครั้ง/นาที, 250K token ขาเข้า/นาที, 500 ครั้ง/วัน ต่อ project (0003), ข้อมูลอาจถูกใช้พัฒนาโมเดล | โควตารวมรายวันในฐานข้อมูล (08 ข้อ 3), ส่งเฉพาะข้อมูลจำลอง |
+| OpenRouter Free | 20 ครั้ง/นาที, 50 ครั้ง/วัน | โควตาตั้งแยกตามผู้ให้บริการ, แชทสาธารณะเปิดไม่ได้ที่โควตานี้ |
+| Alpaca Free | SIP ที่เก่ากว่า 15 นาที, หุ้นเริ่ม 2016, BTC เริ่ม 2021 | ใช้เฉพาะ `local` (0004) |
 | Resend Free | 100 ฉบับ/วัน, ไม่มีโดเมนส่งได้เฉพาะอีเมลเจ้าของบัญชี | แจ้งเตือนเฉพาะ owner |
 
 ไม่เลือก Supabase เพราะแบบฟรีหยุดโปรเจ็คต์หลังไม่ใช้ 1 สัปดาห์และต้องเปิดเอง ไม่เลือก Hugging Face Spaces เพราะ Docker Space ต้องใช้แผนเสียเงินแล้ว
@@ -148,7 +150,7 @@ quantproof/
 |---|---|---|
 | Local | Postgres ผ่าน Docker Compose | จำลอง (demo) และจริงเมื่อ owner ล็อกอินและรัน ingest |
 | CI | Postgres service container | fixture เท่านั้น ไม่เรียก API ภายนอก |
-| Hosted (เฟส D) | Neon | จริง (owner) / จำลอง (demo) |
+| Hosted (เฟส D) | Neon | จำลองและแหล่งราชการเท่านั้น ทุกบทบาทรวม owner |
 
 คำสั่งเดียวเริ่มระบบ local: `make dev` ทำตามลำดับ
 1. สร้าง `.env` ถ้ายังไม่มี (ข้อ 9)
@@ -170,17 +172,22 @@ quantproof/
 | `OWNER_GITHUB_ID` | web, api | เลข ID ไม่ใช่ชื่อผู้ใช้ |
 | `WEB_ORIGIN` | api | CORS |
 | `NEXT_PUBLIC_API_URL` | web | ที่อยู่ API |
-| `FINNHUB_API_KEY` | api, actions | ข้อมูลหุ้นสหรัฐ |
-| `RESEND_API_KEY`, `ALERT_EMAIL_TO` | actions, api | อีเมล |
-| `DISCORD_WEBHOOK_URL` | actions, api | Discord |
-| `SETSMART_API_KEY` | actions | ว่างไว้ก่อน |
+| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | api, CLI เฉพาะ `local` | ราคาและปันผล ใช้ key ของบัญชี paper อ่านข้อมูลอย่างเดียว |
+| `FINNHUB_API_KEY` | api, CLI เฉพาะ `local` | quote, ข่าว และวันประกาศงบของหุ้นสหรัฐ |
+| `SEC_CONTACT_EMAIL` | CLI, actions | SEC ขออีเมลติดต่อใน User-Agent ส่งให้ `sec.gov` เท่านั้น ห้ามพิมพ์ใน log ว่างแล้วข้ามการดึงงบ |
+| `RESEND_API_KEY`, `ALERT_EMAIL_TO` | api, CLI | อีเมล ผู้รับมีได้ที่อยู่เดียว |
+| `ALERT_EMAIL_DETAIL` | api, CLI | `count` (เริ่มต้น) ส่งแค่จำนวน หรือ `full` ส่งรายละเอียดของแจ้งเตือนจาก Alpaca ค่าว่างหรือไม่รู้จักถือเป็น `count` (10 ข้อ 4) |
+| `DISCORD_WEBHOOK_URL` | api, CLI, actions | Discord ไม่มีข้อมูลหุ้นจริง |
+| `SETSMART_API_KEY` | CLI | พัก ว่างไว้ |
 | `RF_THB_ANNUAL` | api, CLI, actions | อัตราปลอดความเสี่ยงของ THB ต่อปีที่เจ้าของกรอกเอง เช่น `0.015` ว่างได้ ไม่มีค่าตั้งต้น (06 ข้อ 3) |
-| `LLM_API_KEY` | api, actions | key ของระบบ ห้ามขึ้นต้นด้วย `NEXT_PUBLIC_` และห้ามใส่ใน Vercel |
-| `AI_ENABLED`, `AI_VISITOR_ENABLED` | api, actions | สวิตช์ปิด AI ทั้งหมด / เฉพาะผู้เยี่ยมชม ตัวหลังเริ่มต้นเป็น `false` |
-| `AI_REAL_DATA_ENABLED` | api, actions | ให้ AI ใช้ข้อมูลตลาดจริงได้ เริ่มต้น `false` ค่าว่างหรือค่าที่ไม่รู้จักถือเป็น `false` เปิดได้หลังตรวจเงื่อนไขแหล่งข้อมูลแล้วเท่านั้น (08 ข้อ 5) |
+| `LLM_PROVIDER` | api, CLI | `gemini`, `openrouter` หรือ `custom` (08 ข้อ 2) |
+| `LLM_BASE_URL`, `LLM_MODEL` | api, CLI | ว่างแล้วใช้ค่าสำเร็จรูปของ `LLM_PROVIDER` ที่อยู่ต้องเป็น `https` |
+| `LLM_API_KEY` | api, CLI | key ของเจ้าของ ห้ามขึ้นต้นด้วย `NEXT_PUBLIC_` และห้ามใส่ใน Vercel |
+| `AI_ENABLED`, `AI_VISITOR_ENABLED` | api, CLI | สวิตช์ปิด AI ทั้งหมด / เฉพาะผู้เยี่ยมชม ตัวหลังเริ่มต้นเป็น `false` และมีเงื่อนไขก่อนเปิด (08 ข้อ 4) |
+| `AI_REAL_DATA_ENABLED` | api, CLI | สวิตช์หลักให้ AI อ่านข้อมูลจริงจากแหล่งใน allowlist เริ่มต้น `false` ค่าว่างหรือค่าที่ไม่รู้จักถือเป็น `false` ไม่ทำให้ส่งข้อมูล Alpaca หรือ Finnhub ได้ (08 ข้อ 5) |
 | `VISITOR_TICKET_SECRET` | web, api | ลงลายเซ็นใบผ่านผู้เยี่ยมชม คนละค่ากับ `API_JWT_SECRET` |
 | `VISITOR_HASH_SECRET` | web | ใช้แปลง IP เป็นรหัส |
-| `BACKUP_PASSPHRASE` | CLI, actions | เข้ารหัสไฟล์สำรอง |
+| `BACKUP_PASSPHRASE` | CLI เฉพาะ `local` | เข้ารหัสไฟล์สำรอง |
 
 ตอนรันบนเครื่องเก็บใน `.env` ที่ `.gitignore` กันไว้ และมี `.env.example` ที่ไม่มีค่าจริง
 
@@ -191,9 +198,13 @@ quantproof/
 - ไม่ตั้ง `OWNER_GITHUB_ID` หรือค่าของ GitHub OAuth ระบบต้องเปิดเดโมได้ แต่ปฏิเสธการล็อกอินทุกคน ห้ามถือว่าค่าว่างตรงกับใคร
 - รหัสผ่าน Postgres ใน Docker เป็นค่าสำหรับพัฒนาได้ เพราะ port ผูกกับ `127.0.0.1`
 
+**กันข้อมูลจริงขึ้น `hosted`:** ถ้า `RUN_MODE=hosted` แล้วพบ `ALPACA_*` หรือ `FINNHUB_API_KEY` ให้ API, CLI และงานบน Actions ไม่เริ่ม และห้ามใส่ key ของสองเจ้านี้ใน secret ของ Render, Vercel หรือ Actions
+
+`data/private/` ต้องอยู่ใน `.gitignore` ก่อนเขียนไฟล์แรก และคำสั่งที่เขียนลงโฟลเดอร์นี้ต้องตรวจด้วย `git check-ignore` ถ้าไม่ถูกกันให้หยุด
+
 ถ้า `LLM_API_KEY` ว่าง ระบบส่วนอื่นต้องทำงานได้ปกติ และหน้า AI แสดงตัวอย่างที่บันทึกไว้
 
 ## 10. Observability
-- log เป็น JSON มี `request_id`, เส้นทาง, เวลา, สถานะ ห้ามมี header หรือเนื้อหาแชท
+- log เป็น JSON มี `request_id`, เส้นทาง, เวลา, สถานะ ห้ามมี header, เนื้อหาแชท, เนื้อหาแจ้งเตือน หรือที่อยู่อีเมล
 - `GET /healthz` ไม่แตะฐานข้อมูล, `GET /readyz` ตรวจฐานข้อมูล
 - งานตามเวลาทุกครั้งเขียน `ingest_runs` ล้มเหลวแล้วแจ้ง Discord
