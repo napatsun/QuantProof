@@ -1,0 +1,92 @@
+# uv workspace root. The root project itself is the `pipelines` package,
+# which provides the `qp` command.
+[project]
+name = "quantproof-pipelines"
+version = "0.1.0"
+description = "QuantProof scheduled jobs and the qp command"
+requires-python = ">=3.15"
+dependencies = []
+
+[project.scripts]
+qp = "pipelines.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "import-linter>=2.18",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "python-dotenv>=1.2.4",
+    "ruff>=0.17.8",
+]
+
+[tool.uv.workspace]
+members = ["apps/api", "packages/quantproof"]
+
+[tool.uv.build-backend]
+module-name = "pipelines"
+module-root = ""
+
+[tool.pytest]
+testpaths = ["apps/api/tests", "packages/quantproof/tests", "pipelines/tests", "scripts/tests"]
+pythonpath = ["scripts"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["docs"] # code samples in the specs
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S603"]
+"scripts/dev.py" = ["S603", "S607"] # starts fixed local commands only
+
+[tool.mypy]
+strict = true
+mypy_path = "scripts:apps/api:packages/quantproof/src"
+files = ["apps/api/app", "packages/quantproof/src", "pipelines", "scripts"]
+explicit_package_bases = true
+
+[tool.importlinter]
+root_packages = ["quantproof", "app", "pipelines"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "quantproof must not know the API, the pipelines, the web or a database"
+type = "forbidden"
+source_modules = ["quantproof"]
+forbidden_modules = [
+    # our own packages (`app` is apps/api)
+    "app",
+    "pipelines",
+    # web
+    "aiohttp",
+    "django",
+    "fastapi",
+    "flask",
+    "h11",
+    "httpcore2",
+    "httpx",
+    "httpx2",
+    "requests",
+    "starlette",
+    "uvicorn",
+    # database
+    "alembic",
+    "asyncpg",
+    "duckdb",
+    "psycopg",
+    "psycopg2",
+    "psycopg_binary",
+    "pymongo",
+    "redis",
+    "sqlalchemy",
+    "sqlite3",
+    "sqlmodel",
+]
