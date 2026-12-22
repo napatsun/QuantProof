@@ -14,13 +14,14 @@ from setup_env import setup_env
 ROOT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"
 DATABASE_PORT, API_PORT, WEB_PORT = 5432, 8000, 3000
+WITH_ENV = ["uv", "run", "--no-sync", "--env-file", ".env"]
 SERVICES = {
     "API": [
-        *("uv", "run", "--no-sync", "--env-file", ".env"),
+        *WITH_ENV,
         *("uvicorn", "app.main:create_app", "--factory", "--host", HOST, "--port", str(API_PORT)),
     ],
-    # The host, port and .env file are set in apps/web/package.json.
-    "web": ["pnpm", "--dir", "apps/web", "run", "dev"],
+    # The host and port are set in apps/web/package.json.
+    "web": [*WITH_ENV, "pnpm", "--dir", "apps/web", "run", "dev"],
 }
 
 
