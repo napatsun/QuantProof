@@ -21,3 +21,5 @@ make dev
 **วิธีหยุด:** กด `Ctrl+C` เพื่อหยุดเว็บและ API ส่วน Postgres ยังทำงานต่อ หยุดด้วย `docker compose stop` (ข้อมูลยังอยู่)
 
 คำสั่งอื่น: `make test`, `make lint` และ `make help`
+
+CI ตรวจทุก PR ที่เข้า `main` และ `sprint*-staging` ด้วย `make lint`, `make test` (รวมทดสอบกับ Postgres จริง) และ build เว็บ

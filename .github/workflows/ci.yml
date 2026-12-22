@@ -1,0 +1,98 @@
+# Checks for every pull request (spec 12, section 8). Uses no secrets.
+name: ci
+
+on:
+  pull_request:
+    branches: [main, "sprint*-staging"]
+  push:
+    branches: [main, "sprint*-staging"]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Runs for pushes are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &setup-uv # uv installs the Python version in .python-version
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - &setup-pnpm # the version is `packageManager` in package.json
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:19.0 # the same as compose.yaml, checked below
+        env:
+          POSTGRES_USER: quantproof
+          POSTGRES_PASSWORD: quantproof # exists only during this job
+          POSTGRES_DB: quantproof_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U quantproof -d quantproof_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - *checkout
+      - name: Postgres is the version in compose.yaml
+        env:
+          CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          expected=$(docker compose config --images postgres)
+          actual=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
+          echo "compose.yaml: $expected, this job: $actual"
+          test "$expected" = "$actual"
+      - *setup-uv
+      - *setup-pnpm
+      - *setup-node
+      - run: make test
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://quantproof:quantproof@127.0.0.1:5432/quantproof_test
+
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-pnpm
+      - *setup-node
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/web run build
+
+  # The only check that the branch ruleset needs to require. List every other job in `needs`.
+  ci-ok:
+    name: ci-ok
+    needs: [lint, test, build]
+    if: always() # without this the job is skipped after a failure, and GitHub accepts a skipped check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
