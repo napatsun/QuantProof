@@ -35,7 +35,8 @@ def check_index(name: str, index: pd.Index) -> None:
 def price_values(name: str, prices: pd.Series) -> Floats:
     """Prices as floats. Every row needs a price."""
     values = _series_values(name, prices)
-    _check_prices(name, values, prices.index, first=0)
+    _raise_at(name, prices.index, np.isnan(values), "is missing")
+    _check_prices(name, values, prices.index)
     return values
 
 
@@ -47,7 +48,7 @@ def volume_values(volume: pd.Series) -> Floats:
 
 
 def universe_values(name: str, prices: pd.DataFrame) -> Floats:
-    """Prices of many stocks, one per column. A column may be empty only before its first price."""
+    """Prices of many stocks, one per column. A row may be empty (NaN) on any day."""
     if not isinstance(prices, pd.DataFrame):
         raise TypeError(f"{name} must be a pandas DataFrame, got {type(prices).__name__}")
     check_index(name, prices.index)
@@ -55,8 +56,7 @@ def universe_values(name: str, prices: pd.DataFrame) -> Floats:
         raise ValueError(f"{name}: a stock appears in more than one column")
     values: Floats = prices.to_numpy(dtype=np.float64, na_value=np.nan)
     for number, column in enumerate(prices.columns):
-        stock = values[:, number]
-        _check_prices(f"{name}[{column!r}]", stock, prices.index, first=first_value(stock))
+        _check_prices(f"{name}[{column!r}]", values[:, number], prices.index)
     return values
 
 
@@ -74,9 +74,7 @@ def _series_values(name: str, series: pd.Series) -> Floats:
     return values
 
 
-def _check_prices(name: str, values: Floats, index: pd.Index, *, first: int) -> None:
-    after_start = np.arange(len(values)) >= first
-    _raise_at(name, index, np.isnan(values) & after_start, "is missing")
+def _check_prices(name: str, values: Floats, index: pd.Index) -> None:
     _raise_at(name, index, (values <= 0) | np.isinf(values), "must be a finite number above 0")
 
 

@@ -71,6 +71,24 @@ def loop_rank(x: list[float], t: int) -> float:
     return 100 * points / 252
 
 
+def loop_breadth(universe: pd.DataFrame) -> tuple[list[float], list[int]]:
+    above, counted = [0] * len(universe), [0] * len(universe)
+    for name in universe:
+        seen: list[float] = []  # the prices that exist, without the empty days
+        average = NAN
+        for t, price in enumerate(universe[name].tolist()):
+            if math.isnan(price):
+                continue
+            seen.append(price)
+            if len(seen) < 50:
+                continue
+            average = sum(seen) / 50 if len(seen) == 50 else 2 / 51 * price + 49 / 51 * average
+            counted[t] += 1
+            above[t] += price > average
+    share = [100 * a / c if c else NAN for a, c in zip(above, counted, strict=True)]
+    return share, counted
+
+
 def loop_components(equity: list[float], bond: list[float], universe: pd.DataFrame) -> pd.DataFrame:
     rows = len(equity)
 
@@ -88,18 +106,7 @@ def loop_components(equity: list[float], bond: list[float], universe: pd.DataFra
 
     momentum = [equity[t] / loop_mean(equity, t, 125) - 1 for t in range(rows)]
 
-    above, counted = [0] * rows, [0] * rows
-    for name in universe:
-        stock = universe[name].dropna().tolist()
-        offset = rows - len(stock)
-        average = NAN
-        for t, price in enumerate(stock):
-            if t < 49:
-                continue
-            average = sum(stock[:50]) / 50 if t == 49 else 2 / 51 * price + 49 / 51 * average
-            counted[offset + t] += 1
-            above[offset + t] += price > average
-    breadth = [100 * a / c if c else NAN for a, c in zip(above, counted, strict=True)]
+    breadth, _ = loop_breadth(universe)
 
     safe_haven = [NAN] * 20 + [
         (equity[t] / equity[t - 20] - 1) - (bond[t] / bond[t - 20] - 1) for t in range(20, rows)
@@ -258,7 +265,7 @@ def test_needs_three_components() -> None:
 def test_short_history_is_empty(rows: int) -> None:
     result = sentiment_score(*market(rows))
     assert len(result) == rows
-    assert result.drop(columns="components_used").isna().all(axis=None)
+    assert result.drop(columns=["components_used", "breadth_stocks"]).isna().all(axis=None)
 
 
 def test_universe_without_prices_leaves_three_components() -> None:
@@ -284,12 +291,100 @@ def test_missing_proxy_price_is_an_error(row: int) -> None:
         sentiment_score(equity, broken, universe)
 
 
-@pytest.mark.parametrize("row", [100, 299])
-def test_missing_stock_price_after_its_start_is_an_error(row: int) -> None:
+def with_gaps(universe: pd.DataFrame) -> pd.DataFrame:
+    """The same prices with every kind of gap."""
+    broken = universe.copy()
+    broken.iloc[:60, 0] = NAN  # starts later
+    broken.iloc[380, 1] = NAN  # one day
+    broken.iloc[30:45, 2] = NAN  # during the warm-up of its EMA50
+    broken.iloc[350:, 3] = NAN  # leaves the market
+    return broken
+
+
+def test_gaps_match_the_loops() -> None:
+    equity, bond, universe = market(420)
+    universe = with_gaps(universe)
+    expected = loop_components(equity.tolist(), bond.tolist(), universe)
+    result = sentiment_score(equity, bond, universe)
+    pd.testing.assert_frame_equal(result[list(COMPONENTS)], expected, check_freq=False)
+    assert result["breadth_stocks"].tolist() == loop_breadth(universe)[1]
+
+
+def test_stock_missing_for_one_day() -> None:
+    # Six stocks count from row 49. Only the empty day has five.
+    equity, bond, universe = market(420)
+    universe.iloc[380, 1] = NAN
+    counted = sentiment_score(equity, bond, universe)["breadth_stocks"]
+    assert counted.tolist() == [0] * 49 + [6] * 331 + [5] + [6] * 39
+
+
+def test_stock_missing_at_the_end() -> None:
+    equity, bond, universe = market(420)
+    universe.iloc[400:, 1] = NAN
+    result = sentiment_score(equity, bond, universe)
+    assert result["breadth_stocks"].tolist() == [0] * 49 + [6] * 351 + [5] * 20
+    assert result["score"].iloc[320:].notna().all()
+
+
+def test_empty_days_do_not_count_towards_the_ema50() -> None:
+    # 10 empty days during the warm-up: the 50th price, and so the first EMA50, is on row 59.
+    equity, bond, universe = market(80, stocks=1)
+    universe.iloc[20:30] = NAN
+    counted = sentiment_score(equity, bond, universe)["breadth_stocks"]
+    assert counted.tolist() == [0] * 59 + [1] * 21
+
+
+def test_ema50_continues_over_an_empty_day() -> None:
+    # Breadth is 0 while the stock is flat. After an empty row 310 it rises 10% on row 311, above
+    # its EMA50, which goes on from the flat price: breadth 100 on that row, not empty.
+    # Up to row 309 every rank is 50. The empty day then empties the rank of the next 251 rows.
+    equity, bond, universe = flat(563, stocks=1)
+    universe.iloc[310] = NAN
+    universe.iloc[562] *= 1.1
+    result = sentiment_score(equity, bond, universe)
+    assert result["breadth_stocks"].tolist() == [0] * 49 + [1] * 261 + [0] + [1] * 252
+    assert (result["breadth"].iloc[300:310] == 50).all()
+    assert result["breadth"].iloc[310:562].isna().all()
+    assert result["breadth"].iloc[562] == pytest.approx(100 * 251.5 / 252)
+
+
+def test_day_without_any_stock_price() -> None:
+    # Breadth has no value on that day. The other three parts still give a score.
+    equity, bond, universe = market(420)
+    full = sentiment_score(equity, bond, universe)
+    universe.iloc[400] = NAN
+    result = sentiment_score(equity, bond, universe)
+    day = result.iloc[400]
+    assert day["breadth_stocks"] == 0
+    assert math.isnan(day["breadth"])
+    assert day["components_used"] == 3
+    assert day["score"] == pytest.approx(
+        (day["volatility"] + day["momentum"] + day["safe_haven"]) / 3
+    )
+    pd.testing.assert_frame_equal(result.iloc[:400], full.iloc[:400], check_exact=True)
+
+
+def test_gap_does_not_change_the_other_stocks() -> None:
+    # On the days when TEST1 is empty, the result is the same as without TEST1 at all, provided
+    # it was empty for the whole rank window. The other parts never change.
+    equity, bond, universe = market(700)
+    full = sentiment_score(equity, bond, universe)
+    without = sentiment_score(equity, bond, universe.drop(columns="TEST1"))
+    universe.iloc[400:, 1] = NAN
+    result = sentiment_score(equity, bond, universe)
+    pd.testing.assert_frame_equal(result.iloc[:400], full.iloc[:400], check_exact=True)
+    pd.testing.assert_frame_equal(result.iloc[651:], without.iloc[651:], check_exact=True)
+    others = ["volatility", "momentum", "safe_haven"]
+    pd.testing.assert_frame_equal(result[others], full[others], check_exact=True)
+
+
+@pytest.mark.parametrize("price", [0, -1, math.inf])
+def test_impossible_stock_price_is_an_error(price: float) -> None:
     equity, bond, universe = market(300)
-    universe.iloc[:50, 2] = NAN  # allowed: not started yet
-    universe.iloc[row, 2] = NAN
-    with pytest.raises(ValueError, match=rf"universe_close\['TEST2'\] is missing .*\(row {row},"):
+    universe.iloc[50, 2] = NAN  # allowed
+    universe.iloc[100, 2] = price
+    message = r"universe_close\['TEST2'\] must be a finite number above 0 .*\(row 100,"
+    with pytest.raises(ValueError, match=message):
         sentiment_score(equity, bond, universe)
 
 
@@ -331,6 +426,7 @@ def test_scores_stay_between_0_and_100(seed: int, places: int | None) -> None:
 @settings(deadline=None, max_examples=25)
 def test_later_prices_do_not_change_earlier_scores(seed: int, t: int, factor: float) -> None:
     equity, bond, universe = market(420, seed)
+    universe = with_gaps(universe)
     until_t = sentiment_score(equity, bond, universe).iloc[: t + 1]
 
     cut = sentiment_score(equity.iloc[: t + 1], bond.iloc[: t + 1], universe.iloc[: t + 1])

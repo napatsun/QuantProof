@@ -7,6 +7,7 @@ Do not compare the score with an index from another publisher.
 import math
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from quanttouchstone.indicators._checks import (
@@ -49,8 +50,9 @@ def sentiment_score(
 ) -> pd.DataFrame:
     """Daily score from closes of an equity proxy, a bond proxy and a universe of stocks.
 
-    `universe_close` has one column for each stock. A stock may be empty before its first price.
-    Any other missing price is an error, and all three inputs must have the same index.
+    `universe_close` has one column for each stock. A stock may be empty on any day: it
+    does not count in the breadth of that day, and its EMA50 uses only the days with a price.
+    A missing proxy price is an error, and all three inputs must have the same index.
 
     Columns of the result:
     - `score`: mean of the available components, NaN with fewer than 3 of the 4
@@ -58,6 +60,7 @@ def sentiment_score(
     - `volatility`, `momentum`, `breadth`, `safe_haven`: component scores from 0 to 100, where
       higher always means greed (volatility is already reversed)
     - `components_used`: how many of the 4 components have a value on that day
+    - `breadth_stocks`: how many stocks the breadth of that day counts
     """
     equity = price_values("equity_close", equity_close)
     bond = price_values("bond_close", bond_close)
@@ -67,11 +70,12 @@ def sentiment_score(
         if not index.equals(other.index):
             raise ValueError(f"{name} must have the same index as equity_close")
 
+    breadth, breadth_stocks = _breadth(universe)
     components = pd.DataFrame(
         {
             "volatility": 100 - _rank(_relative_volatility(equity), RANK_WINDOW),
             "momentum": _rank(equity / moving_average(equity, MOMENTUM_AVERAGE) - 1, RANK_WINDOW),
-            "breadth": _rank(_breadth(universe), RANK_WINDOW),
+            "breadth": _rank(breadth, RANK_WINDOW),
             "safe_haven": _rank(
                 _return_over(equity, SAFE_HAVEN_DAYS) - _return_over(bond, SAFE_HAVEN_DAYS),
                 RANK_WINDOW,
@@ -87,6 +91,7 @@ def sentiment_score(
     result.insert(0, "score", score)
     result.insert(1, "band", pd.Series(bands, index=index, dtype="str"))
     result["components_used"] = used
+    result["breadth_stocks"] = breadth_stocks
     return result
 
 
@@ -140,15 +145,20 @@ def _relative_volatility(prices: Floats) -> Floats:
     return divide(volatility, moving_average(volatility, VOLATILITY_AVERAGE))
 
 
-def _breadth(universe: Floats) -> Floats:
-    """Percent of stocks above their EMA50, among the stocks that have an EMA50 on that day."""
+def _breadth(universe: Floats) -> tuple[Floats, npt.NDArray[np.int64]]:
+    """Percent of stocks above their EMA50, and the number of stocks counted, for each day.
+
+    A stock counts on the days when it has both a price and an EMA50.
+    """
     above = np.zeros(len(universe))
-    counted = np.zeros(len(universe))
+    counted = np.zeros(len(universe), dtype=np.int64)
     for prices in universe.T:
-        average = exponential_average(prices, BREADTH_AVERAGE)
+        priced = ~np.isnan(prices)
+        average = np.full(len(prices), np.nan)
+        average[priced] = exponential_average(prices[priced], BREADTH_AVERAGE)
         counted += ~np.isnan(average)
         above += prices > average * (1 + TOLERANCE)  # NaN compares as False
-    return 100 * divide(above, counted)
+    return 100 * divide(above, counted.astype(np.float64)), counted
 
 
 def _return_over(prices: Floats, days: int) -> Floats:
