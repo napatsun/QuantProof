@@ -24,6 +24,10 @@ dev = [
     "python-dotenv>=1.2.4",
     "ruff>=0.17.8",
 ]
+# Only for scripts/spikes/btc_stream.py. `make install` and CI do not install it.
+binance-spike = [
+    "httpx2[ws]>=2.18.1",
+]
 # Only for scripts/spikes/yfinance_check.py. `make install` and CI do not install it.
 yfinance = [
     "yfinance>=1.9.0",
