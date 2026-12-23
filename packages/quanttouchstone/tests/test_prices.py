@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from quanttouchstone.backtest import BacktestError
 from quanttouchstone.montecarlo import mean_block_length, stationary_bootstrap
@@ -179,6 +179,7 @@ def test_historical_mu_does_not_move_the_returns() -> None:
     mu=st.floats(-1, 1),
     horizon=st.integers(5, 252),
 )
+@example(seed=182, target=53.0, mu=0.0, horizon=182)
 def test_order_of_quantiles_and_probabilities(
     seed: int, target: float, mu: float, horizon: int
 ) -> None:
@@ -189,8 +190,10 @@ def test_order_of_quantiles_and_probabilities(
         above, touch = model.close_above_probability, model.touch_probability
         assert above is not None
         assert touch is not None
+        # In rounds, because 1 - 0.995 is a little more than 0.005 in floating point.
+        ends_above, touches = round(above * 200), round(touch * 200)
         # A path that ends beyond the target has touched it.
-        assert 1 >= touch >= (above if target > 100 else 1 - above) >= 0
+        assert 200 >= touches >= (ends_above if target > 100 else 200 - ends_above) >= 0
 
 
 @pytest.mark.parametrize("factor", [0.001, 0.37, 1_000])
