@@ -79,6 +79,7 @@ Purged K-fold ยังไม่ใช้ใน v1 เพราะกลยุ�
 ### 6.1 MC1: Stationary block bootstrap
 - ความยาว block เฉลี่ยจาก Politis–White (`arch.bootstrap.optimal_block_length`) แล้วจำกัดให้อยู่ใน 5 ถึง `max(5, ⌊T/10⌋)` ถ้าคำนวณไม่ได้ใช้ `round(T^(1/3))` แล้วจำกัดด้วยช่วงเดียวกัน `T` คือจำนวนค่าที่นำมาสุ่ม เช่น จำนวนวันหรือจำนวนไม้
 - ให้การกระจายของ Sharpe, CAGR และ max drawdown
+- รอบที่คำนวณ Sharpe ไม่ได้เพราะ std เป็น 0 ใช้กฎใน 06 ข้อ 3 (ช่วงความเชื่อมั่นของ Sharpe)
 - ตอบ: ช่วงความเชื่อมั่น และโอกาส drawdown เกินระดับที่ตั้ง
 
 ### 6.2 MC2: Permutation (circular shift)
