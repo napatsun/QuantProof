@@ -194,7 +194,8 @@ CREATE TABLE audit_reports (
   verdict text NOT NULL CHECK (verdict IN
     ('INVALID','INCONCLUSIVE','NO_EVIDENCE','FRAGILE','EVIDENCE_FOUND')),
   gates jsonb NOT NULL,
-  config jsonb NOT NULL,                    -- เกณฑ์ทุกด่านและจำนวนรอบ
+  warnings jsonb NOT NULL DEFAULT '[]',     -- [{code, args}] ดู 05 ข้อ 6
+  config jsonb NOT NULL,                    -- เกณฑ์ทุกด่าน จำนวนรอบ S ของ PBO และ g2_cuts
   n_trials integer NOT NULL,                -- N ที่ใช้ รวม external_trials
   seed bigint NOT NULL,
   code_version text NOT NULL,
@@ -416,7 +417,7 @@ CREATE TRIGGER forward_no_truncate BEFORE TRUNCATE ON forward_signals
 
   รายชื่อเพื่อนบ้านคิดใหม่จากกติกาใน 07 ได้ จึงไม่ต้องเก็บ ส่วนการเคยรันดูจาก `jobs` (`kind = 'sensitivity'` โดย `request` เก็บ `{"run_id": "…"}`) และ `audit_reports.run_id` จึงห้ามลบงาน sensitivity ของ owner
 - เตือน `DATA_CHANGED` เมื่อ `backtest_runs.data_hash` ของ run ที่เปิดดูไม่ตรงกับข้อมูลปัจจุบัน กดรันใหม่จะได้ run ใหม่ที่ไม่มีคำเตือน ส่วน run เก่าคงคำเตือนไว้
-- `audit_reports.data_hash` คือ SHA-256 ของคู่ `config_hash:data_hash` ทุก config ที่ใช้ เรียงตาม `config_hash`
+- `audit_reports.data_hash` คือ SHA-256 ของคู่ `config_hash:data_hash` ทุก config ใน family เรียงตาม `config_hash` คั่นแต่ละคู่ด้วยขึ้นบรรทัดใหม่ (`\n`) ไม่มีตัวปิดท้าย เข้ารหัส UTF-8 ค่าอ้างอิงอยู่ใน 12 ข้อ 5
 - ห้ามเก็บ: API key ของเจ้าของทุกชนิด, ไฟล์ CSV ของ Trade Check, เนื้อหาแชท, IP ของผู้เยี่ยมชม
 - ข้อมูลดิบระหว่างวันไม่เก็บย้อนหลัง
 - key ของผู้ใช้แต่ละคนในเฟส D เป็นข้อยกเว้น ต้องเข้ารหัสตาม 08 ข้อ 4 ยังไม่มีตารางใน v1

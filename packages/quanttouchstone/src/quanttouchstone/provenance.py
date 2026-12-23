@@ -1,7 +1,7 @@
 """Hashes that tell which data and which code made a result (spec 07, section 11; 04, section 5)."""
 
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
 
@@ -10,7 +10,7 @@ import pandas as pd
 
 from quanttouchstone.indicators._checks import Floats, check_index, finite_values, price_values
 
-__all__ = ["CODE_VERSION", "code_version", "data_hash"]
+__all__ = ["CODE_VERSION", "code_version", "data_hash", "family_hash"]
 
 PRICE_COLUMNS = ("open", "high", "low", "close", "adj_close")
 
@@ -51,6 +51,15 @@ def data_hash(prices: Mapping[str, pd.DataFrame], rf: float | pd.Series, *, seri
     else:
         digest.update(b"rf\0annual\0" + struct.pack("<d", rf))
     return digest.hexdigest()
+
+
+def family_hash(hashes: Iterable[tuple[str, str]]) -> str:
+    """SHA-256 of the pairs (`config_hash`, `data_hash`) of a family, for an audit report.
+
+    One `config_hash:data_hash` per line, in the order of `config_hash`, without a last line end.
+    """
+    lines = [f"{config}:{data}" for config, data in sorted(hashes)]
+    return sha256("\n".join(lines).encode()).hexdigest()
 
 
 def _days(index: pd.Index, columns: list[Floats]) -> bytes:
