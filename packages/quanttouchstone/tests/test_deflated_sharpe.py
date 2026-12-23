@@ -173,6 +173,16 @@ def test_no_sharpe_is_enough_for_a_kurtosis_far_above_the_number_of_returns() ->
     assert sharpe_required(0.1, n_obs=60, skewness=10, kurtosis=500) is None
 
 
+@pytest.mark.parametrize("skewness", [0, 2.8e-163, 1e-300, 1e-12, -1e-12])
+def test_the_required_sharpe_with_almost_no_skewness(skewness: float) -> None:
+    """Regression: the peak of the score is then so far away that its square overflows."""
+    required = sharpe_required(0, n_obs=60, skewness=skewness, kurtosis=2)
+    assert required == pytest.approx(sharpe_required(0, n_obs=60, skewness=0, kurtosis=2))
+    assert required is not None
+    again = probabilistic_sharpe(required, 0, n_obs=60, skewness=skewness, kurtosis=2)
+    assert again == pytest.approx(0.95, abs=1e-6)
+
+
 # ---------- Edges ----------
 
 

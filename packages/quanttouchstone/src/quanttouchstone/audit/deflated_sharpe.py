@@ -116,13 +116,11 @@ def sharpe_required(
     # benchmark, so the score either rises for ever or up to one peak.
     start = 1 - skewness * benchmark / 2
     change = (kurtosis - 1) / 4 * benchmark - skewness / 2
-    low = benchmark
-    if change < 0:
-        high = max(-start / change, benchmark)
-    else:
-        high = benchmark + 1
-        while not enough(high) and high < MAX_SHARPE:
-            high *= 2
+    peak = -start / change if change < 0 else math.inf
+    limit = max(min(peak, MAX_SHARPE), benchmark)
+    low, high = benchmark, min(benchmark + 1, limit)
+    while not enough(high) and high < limit:
+        high = min(2 * high, limit)
     if not enough(high):
         return None
     while low < (middle := (low + high) / 2) < high:
