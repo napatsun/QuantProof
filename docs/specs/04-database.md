@@ -318,7 +318,7 @@ CREATE TABLE news_analyses (                -- เฉพาะข่าวที
   id bigserial PRIMARY KEY,
   news_id bigint NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
   model text NOT NULL, prompt_version text NOT NULL, locale char(2) NOT NULL,
-  result jsonb NOT NULL,
+  result jsonb NOT NULL,                    -- รูปแบบใน 08 ข้อ 10 รวม translated_title และ translated_summary (locale en เป็น null)
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (news_id, model, prompt_version, locale)
 );
