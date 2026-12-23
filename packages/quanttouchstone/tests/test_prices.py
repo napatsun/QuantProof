@@ -341,7 +341,7 @@ def test_no_volatility(growth: float, mu: Any) -> None:
     result = run(history(np.full(300, growth)), mu=mu, target_price=101, horizon_days=63)
     assert result.volatility == 0
     assert result.kurtosis is None
-    assert 5 <= result.block_length <= 7  # round(300 ** (1/3)) is 7. Rounding errors can give 5.
+    assert result.block_length == 7  # round(300 ** (1/3)), not one from rounding errors
     assert result.mu == pytest.approx(growth * 252 if mu == "historical" else mu)
     path = 100 * np.exp(result.mu * np.arange(64) / 252)
     for model in models(result):

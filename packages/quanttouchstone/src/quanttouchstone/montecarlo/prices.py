@@ -103,6 +103,9 @@ def simulate_prices(
     _check_target(target_price, start)
 
     deviation = float(_deviation(returns))
+    if not deviation:
+        # Without the rounding errors, which would set the block length and differ by machine.
+        returns = np.full(len(returns), returns.mean())
     variance = deviation**2 * periods
     yearly = float(returns.mean()) * periods + variance / 2 if given is None else given
     drift = (yearly - variance / 2) / periods
