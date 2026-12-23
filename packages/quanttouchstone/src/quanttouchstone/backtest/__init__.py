@@ -44,7 +44,11 @@ BPS = 10_000
 class BacktestError(ValueError):
     """An error that has its own code in the API (spec 05, section 2)."""
 
-    def __init__(self, code: Literal["INSUFFICIENT_DATA", "RF_REQUIRED"], message: str) -> None:
+    def __init__(
+        self,
+        code: Literal["INSUFFICIENT_DATA", "LIMIT_EXCEEDED", "RF_REQUIRED"],
+        message: str,
+    ) -> None:
         super().__init__(message)
         self.code = code
 
