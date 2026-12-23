@@ -111,3 +111,25 @@ forbidden_modules = [
     "sqlite3",
     "sqlmodel",
 ]
+
+# `metrics` uses the sampler of `montecarlo`, so the sampler must not lead back to it.
+[[tool.importlinter.contracts]]
+name = "the sampler of montecarlo must not know the metrics or the backtest"
+type = "forbidden"
+source_modules = [
+    "quanttouchstone.montecarlo", # only its __init__: see as_packages
+    "quanttouchstone.montecarlo._bootstrap",
+    "quanttouchstone.montecarlo._random",
+]
+forbidden_modules = [
+    "quanttouchstone.metrics",
+    "quanttouchstone.backtest",
+    "quanttouchstone.backtest.**",
+]
+as_packages = false
+
+[[tool.importlinter.contracts]]
+name = "montecarlo must not know the audit"
+type = "forbidden"
+source_modules = ["quanttouchstone.montecarlo"]
+forbidden_modules = ["quanttouchstone.audit"]

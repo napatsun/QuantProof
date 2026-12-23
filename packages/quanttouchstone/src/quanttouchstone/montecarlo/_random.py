@@ -6,7 +6,7 @@ import numpy as np
 MODULE_KEY = int.from_bytes(b"mont")
 
 # The position of a name selects its stream. Add new names at the end, never reorder or remove one.
-STREAMS = ("bootstrap",)
+STREAMS = ("bootstrap", "permutation", "cost_stress", "gbm_market", "regime_market")
 
 
 def stream(seed: int, name: str) -> np.random.Generator:

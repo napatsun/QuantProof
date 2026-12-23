@@ -1,6 +1,9 @@
 """Monte Carlo methods (spec 07, section 6).
 
-Only the stationary block bootstrap so far. Statistics of the resampled rows belong to the caller.
+This file has only the sampler, because `quanttouchstone.metrics` uses it. The methods need the
+metrics and the backtest, so import them from their own modules: `analysis` (block bootstrap),
+`permutation`, `stress` (costs and delay) and `markets` (simulated prices). The import rules in
+pyproject.toml keep it that way.
 """
 
 from quanttouchstone.montecarlo._bootstrap import mean_block_length, stationary_bootstrap
