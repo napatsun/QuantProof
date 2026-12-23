@@ -134,7 +134,7 @@ CRUD: `/watchlists`, `/portfolios`, `/alerts`, forward test: `GET /forward`, `PO
 | GET | `/ai/examples` | D O | คำตอบที่บันทึกไว้ ไม่ใช้โควตา |
 | POST | `/ai/chat` | D O | SSE เฟส 4 เฉพาะ owner ผู้เยี่ยมชมได้ `AI_DISABLED` จนกว่า `AI_VISITOR_ENABLED=true` แล้วต้องมี `X-Visitor-Ticket` |
 | GET | `/news?symbol=` | D O | เดโมเป็นข่าวสมมติ owner เป็นข่าวจริงจาก Finnhub พร้อม `published_at` และ `analyzable: false` |
-| GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ |
+| GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ ซึ่งโมเดลจริงสร้างในเฟส 4 |
 | POST | `/news/{id}/analyze` | O | เฉพาะข่าวจำลอง ถ้ามีผลอยู่แล้วคืนของเดิม ไม่เรียกซ้ำ ข่าวจริงตอบ `403 AI_SOURCE_BLOCKED` เสมอ ไม่ว่าสวิตช์ใดเปิด |
 
 ```json
