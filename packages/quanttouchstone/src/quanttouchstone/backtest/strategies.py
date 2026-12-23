@@ -105,6 +105,10 @@ class Strategy:
             raise ParameterError(f"{self.code}: {'; '.join(problems)}")
         return checked
 
+    def allows(self, checked: Params) -> bool:
+        """Whether values that are each within their limits also fit together."""
+        return all(checked[small] < checked[large] for small, large in self.less_than)
+
     def warm_up(self, params: Mapping[str, Any]) -> int:
         """Number of days without a signal at the start of the prices."""
         return self._warm_up(self.check(params))
