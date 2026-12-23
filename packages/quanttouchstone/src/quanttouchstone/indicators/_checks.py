@@ -1,4 +1,4 @@
-"""Input checks shared by the indicators and the sentiment score.
+"""Input checks shared by the indicators, the sentiment score and the metrics.
 
 Bad input raises an error that names the position. Nothing is repaired or filled here.
 """
@@ -37,6 +37,14 @@ def price_values(name: str, prices: pd.Series) -> Floats:
     values = _series_values(name, prices)
     _raise_at(name, prices.index, np.isnan(values), "is missing")
     _check_prices(name, values, prices.index)
+    return values
+
+
+def finite_values(name: str, series: pd.Series) -> Floats:
+    """Numbers of any sign as floats. Every row needs one."""
+    values = _series_values(name, series)
+    _raise_at(name, series.index, np.isnan(values), "is missing")
+    _raise_at(name, series.index, np.isinf(values), "must be a finite number")
     return values
 
 
