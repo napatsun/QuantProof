@@ -105,7 +105,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 | `official-daily` | `17 22 * * 1-5` | 05:17 อ.–ส. | rf จากกระทรวงการคลังสหรัฐ, USD/THB จาก ECB และ Fed |
 | `cleanup` | `41 12 * * *` | 19:41 ทุกวัน | ลบข้อมูลหมดอายุรวม `visitor_daily` |
 | `official-weekly` | `37 3 * * 0` | 10:37 อาทิตย์ | งบจาก SEC EDGAR |
-| `calibration` | `19 5 * * 6` | 12:19 เสาร์ | ชุดทดสอบตัวตรวจ (12 ข้อ 4) ใช้ข้อมูลจำลอง รันได้ตั้งแต่เฟส 1 |
+| `calibration` | `19 5 * * 6` | 12:19 เสาร์ | `qts calibration run` ชุดทดสอบตัวตรวจ (12 ข้อ 4) ใช้ข้อมูลจำลอง รันได้ตั้งแต่เฟส 1 และรันกับ PR ตาม 12 ข้อ 8 |
 | `ci` | push/PR | | lint, test, build |
 
 ## 6. กฎของทุกงาน
@@ -115,7 +115,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 2. **ไล่เก็บย้อนหลัง** จากวันล่าสุดที่มี ไม่ใช่ดึงแค่วันนี้ ยกเว้น forward test ที่ห้ามเติมย้อนหลัง
 3. ใช้ `concurrency` ของ Actions และ advisory lock ในฐานข้อมูลกันซ้อน
 4. ตลาดหยุด: จบสำเร็จพร้อมเหตุผล ไม่ถือว่าล้มเหลว
-5. จำกัดเวลา 30 นาที (`qts weekly` และ `official-weekly` 90 นาที)
+5. จำกัดเวลา 30 นาที (`qts weekly`, `official-weekly` และ `calibration` 90 นาที)
 6. ขั้นแจ้งเตือนทำเมื่อข้อมูลของตัวนั้นอัปเดตแล้วเท่านั้น
 7. งานตามเวลาไม่เรียก LLM
 8. งานบน Actions มี `workflow_dispatch` และคำสั่ง CLI ที่เทียบเท่า
@@ -130,6 +130,7 @@ qts audit run <run_id> --paths 10000
 qts demo build --seed 42 [--if-needed]
 qts daily
 qts weekly
+qts calibration run [--processes 4] [--out data/calibration]   # 12 ข้อ 4
 qts mc run --kind bootstrap --run <run_id> --paths 10000
 qts forward record --market US
 qts snapshot <family_id>
