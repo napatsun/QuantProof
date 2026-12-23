@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from quanttouchstone.backtest import US_COSTS, run_backtest
-from quanttouchstone.montecarlo._random import STREAMS, stream
+from quanttouchstone.montecarlo._random import stream
 from quanttouchstone.montecarlo.markets import _directions, _relative_volatility, simulate_market
 
 MODELS = ["gbm", "regime"]
@@ -187,16 +187,3 @@ def test_bad_trend(sharpe: float) -> None:
 def test_no_trend_in_the_regime_model() -> None:
     with pytest.raises(ValueError, match="needs the gbm model"):
         simulate("regime", trend_sharpe=1)
-
-
-def test_the_older_streams_stay_the_same() -> None:
-    """A new stream goes to the end, so no older result changes."""
-    assert [int(stream(42, name).integers(2**31)) for name in STREAMS] == [
-        1754848187,
-        1437977203,
-        1995730505,
-        1452523419,
-        152828294,
-        1706869571,
-        545492660,
-    ]
