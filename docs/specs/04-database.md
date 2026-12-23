@@ -16,7 +16,7 @@ CREATE TABLE instruments (
   market        text NOT NULL,              -- US, TH (พัก), CRYPTO, DEMO
   currency      char(3) NOT NULL,
   sector        text,
-  calendar      text NOT NULL,              -- XNYS, XBKK, 24/7
+  calendar      text NOT NULL,              -- XNYS, XBKK, 24/7, 24/5 (เดโม จันทร์–ศุกร์)
   periods_per_year smallint NOT NULL DEFAULT 252,
   lot_size      integer NOT NULL DEFAULT 1,
   is_demo       boolean NOT NULL DEFAULT false,
@@ -314,7 +314,7 @@ CREATE TABLE news_items (
   symbols text[] NOT NULL DEFAULT '{}',
   source text NOT NULL                      -- finnhub, synthetic
 );
-CREATE TABLE news_analyses (                -- เฉพาะข่าวที่ is_demo = true
+CREATE TABLE news_analyses (                -- เฉพาะข่าวที่ is_demo = true มีแถวตั้งแต่เฟส 4
   id bigserial PRIMARY KEY,
   news_id bigint NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
   model text NOT NULL, prompt_version text NOT NULL, locale char(2) NOT NULL,
