@@ -319,15 +319,16 @@ def test_same_seed_same_result() -> None:
 
 
 def test_other_streams_have_not_changed() -> None:
-    """Recorded before the stream of the price simulator existed."""
+    """Each was recorded before the next stream was added."""
     recorded = {
         "bootstrap": [0.91427654070248, 0.9760377163074988],
         "permutation": [0.4455442460415908, 0.299157284613381],
         "cost_stress": [0.34151526562155554, 0.8633386406524116],
         "gbm_market": [0.14388676725243765, 0.9936026630305618],
         "regime_market": [0.9852698473425503, 0.17358014147059342],
+        "price_gbm": [0.9421947553741798, 0.07929317610024433],
     }
-    assert (*recorded, "price_gbm") == STREAMS
+    assert (*recorded, "trend_market") == STREAMS
     for name, values in recorded.items():
         assert stream(42, name).random(2).tolist() == values
 

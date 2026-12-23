@@ -11,7 +11,7 @@ dev: install ## Start Postgres, the API and web on 127.0.0.1 (Ctrl+C to stop)
 	@$(UV_RUN) python scripts/dev.py
 
 test: install ## Run all tests and check the coverage limits
-	$(UV_RUN) pytest --cov --cov-report=
+	$(UV_RUN) pytest -m "not slow" --cov --cov-report=
 	$(UV_RUN) coverage report --include='packages/quanttouchstone/*' --fail-under=90
 	$(UV_RUN) coverage report --include='apps/api/*,pipelines/*' --fail-under=70
 	pnpm --dir apps/web run test

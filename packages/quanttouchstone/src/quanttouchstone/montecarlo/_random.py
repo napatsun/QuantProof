@@ -13,6 +13,7 @@ STREAMS = (
     "gbm_market",
     "regime_market",
     "price_gbm",
+    "trend_market",
 )
 
 

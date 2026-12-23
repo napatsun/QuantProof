@@ -96,6 +96,7 @@ quanttouchstone/
 ├── db/migrations/
 ├── docs/
 │   ├── specs/               # เอกสารชุดนี้
+│   ├── calibration.md       # ผล calibration ฉบับสรุป (12 ข้อ 4)
 │   ├── decisions/           # ผลเฟส 0 และการตัดสินใจ
 │   └── runbooks/            # วิธีตั้งเวลา, กู้ข้อมูล, key หลุด
 ├── scripts/                 # สร้าง .env ครั้งแรก
