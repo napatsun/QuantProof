@@ -106,11 +106,12 @@ def sentiment_band(score: float) -> str:
 
 
 def percentile_rank(values: pd.Series, window: int = RANK_WINDOW) -> pd.Series:
-    """Rank of each value among the last `window` values, itself included.
+    """Rank of each value among the last `window` values that exist, itself included.
 
-    100 * (number below + 0.5 * number equal, itself included) / window. NaN until the window is
-    full, and while the window contains an empty value. Values within 1e-12 count as equal, so
-    this suits ratios and percentages, not numbers that are all tiny.
+    100 * (number below + 0.5 * number equal, itself included) / window. Empty rows are skipped:
+    they have no rank themselves and do not use up a place in the window. NaN until `window`
+    values exist. Values within 1e-12 count as equal, so this suits ratios and percentages, not
+    numbers that are all tiny.
     """
     window = whole_number("window", window, minimum=1)
     ranks = _rank(values.to_numpy(dtype=np.float64, na_value=np.nan), window)
@@ -119,13 +120,13 @@ def percentile_rank(values: pd.Series, window: int = RANK_WINDOW) -> pd.Series:
 
 def _rank(values: Floats, window: int) -> Floats:
     out = np.full(len(values), np.nan)
-    if len(values) >= window:
-        windows = np.lib.stride_tricks.sliding_window_view(values, window)
+    rows = np.flatnonzero(~np.isnan(values))
+    if len(rows) >= window:
+        windows = np.lib.stride_tricks.sliding_window_view(values[rows], window)
         difference = windows - windows[:, -1:]
         below = (difference < -TOLERANCE).sum(axis=1)
         equal = (np.abs(difference) <= TOLERANCE).sum(axis=1)
-        full = ~np.isnan(windows).any(axis=1)
-        out[window - 1 :] = np.where(full, 100 * (below + 0.5 * equal) / window, np.nan)
+        out[rows[window - 1 :]] = 100 * (below + 0.5 * equal) / window
     return out
 
 

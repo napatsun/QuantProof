@@ -60,10 +60,16 @@ def loop_mean(x: list[float], t: int, n: int) -> float:
 
 
 def loop_rank(x: list[float], t: int) -> float:
-    if t < 251 or any(math.isnan(value) for value in x[t - 251 : t + 1]):
+    if math.isnan(x[t]):
+        return NAN
+    window: list[float] = []  # walk back from today and skip the empty days
+    for value in reversed(x[: t + 1]):
+        if not math.isnan(value) and len(window) < 252:
+            window.append(value)
+    if len(window) < 252:
         return NAN
     points = 0.0
-    for value in x[t - 251 : t + 1]:
+    for value in window:
         if math.isclose(value, x[t], rel_tol=0, abs_tol=1e-12):
             points += 0.5
         elif value < x[t]:
@@ -147,15 +153,22 @@ def test_percentile_rank_by_hand() -> None:
     np.testing.assert_allclose(ranks, [NAN, NAN, NAN, 75, 12.5, 87.5])
 
 
-def test_percentile_rank_needs_252_values() -> None:
-    # The highest of 252 has 251 below: 100 * 251.5/252. An empty value empties its 252 rows.
-    values = pd.Series(np.arange(600.0))
-    values.iloc[300] = NAN
+def test_percentile_rank_skips_empty_rows_by_hand() -> None:
+    # Window 3. Row 4: the last three values are 1, 5, 3, so (1 + 0.5)/3 = 50%.
+    # Row 6: 5, 3, 4, so (1 + 0.5)/3 = 50%. Row 7: 3, 4, 9, so 2.5/3. Empty rows stay empty.
+    ranks = percentile_rank(pd.Series([1.0, NAN, 5.0, NAN, 3.0, NAN, 4.0, 9.0]), window=3)
+    np.testing.assert_allclose(ranks, [NAN, NAN, NAN, NAN, 50, NAN, 50, 250 / 3])
+
+
+@pytest.mark.parametrize("empty", [[], [100], [0, 7, 100, 101, 102]])
+def test_percentile_rank_needs_252_values(empty: list[int]) -> None:
+    # Rising values: the 252nd one that exists is the highest, 100 * 251.5/252. 251 are too few.
+    values = pd.Series(np.arange(252.0 + len(empty)))
+    values.iloc[empty] = NAN
+    assert values.iloc[:-1].count() == 251
     ranks = percentile_rank(values)
-    assert ranks.first_valid_index() == 251
-    assert ranks.iloc[251] == pytest.approx(100 * 251.5 / 252)
-    assert ranks.iloc[300:552].isna().all()
-    assert ranks.iloc[552:].notna().all()
+    assert ranks.iloc[:-1].isna().all()
+    assert ranks.iloc[-1] == pytest.approx(100 * 251.5 / 252)
 
 
 def test_constant_prices() -> None:
@@ -298,6 +311,8 @@ def with_gaps(universe: pd.DataFrame) -> pd.DataFrame:
     broken.iloc[380, 1] = NAN  # one day
     broken.iloc[30:45, 2] = NAN  # during the warm-up of its EMA50
     broken.iloc[350:, 3] = NAN  # leaves the market
+    broken.iloc[200:203] = NAN  # no stock at all
+    broken.iloc[390] = NAN
     return broken
 
 
@@ -335,33 +350,51 @@ def test_empty_days_do_not_count_towards_the_ema50() -> None:
 
 
 def test_ema50_continues_over_an_empty_day() -> None:
-    # Breadth is 0 while the stock is flat. After an empty row 310 it rises 10% on row 311, above
-    # its EMA50, which goes on from the flat price: breadth 100 on that row, not empty.
-    # Up to row 309 every rank is 50. The empty day then empties the rank of the next 251 rows.
-    equity, bond, universe = flat(563, stocks=1)
+    # One flat stock: breadth is 0 and its rank 50. Row 310 is empty. On row 311 the price is 10%
+    # higher, above the EMA50 that goes on from the flat price, so breadth is 100 at once.
+    # That is the highest of the last 252 values that exist: 100*251.5/252.
+    equity, bond, universe = flat(312, stocks=1)
     universe.iloc[310] = NAN
-    universe.iloc[562] *= 1.1
+    universe.iloc[311] *= 1.1
     result = sentiment_score(equity, bond, universe)
-    assert result["breadth_stocks"].tolist() == [0] * 49 + [1] * 261 + [0] + [1] * 252
+    assert result["breadth_stocks"].tolist() == [0] * 49 + [1] * 261 + [0, 1]
     assert (result["breadth"].iloc[300:310] == 50).all()
-    assert result["breadth"].iloc[310:562].isna().all()
-    assert result["breadth"].iloc[562] == pytest.approx(100 * 251.5 / 252)
+    assert math.isnan(result["breadth"].iloc[310])
+    assert result["breadth"].iloc[311] == pytest.approx(100 * 251.5 / 252)
 
 
-def test_day_without_any_stock_price() -> None:
-    # Breadth has no value on that day. The other three parts still give a score.
+@pytest.mark.parametrize("days", [1, 5])
+def test_days_without_any_stock_price(days: int) -> None:
+    # Only those days have no breadth, and the other three parts still give them a score.
+    # The next day has a breadth again.
     equity, bond, universe = market(420)
     full = sentiment_score(equity, bond, universe)
-    universe.iloc[400] = NAN
+    universe.iloc[400 : 400 + days] = NAN
     result = sentiment_score(equity, bond, universe)
-    day = result.iloc[400]
-    assert day["breadth_stocks"] == 0
-    assert math.isnan(day["breadth"])
-    assert day["components_used"] == 3
-    assert day["score"] == pytest.approx(
-        (day["volatility"] + day["momentum"] + day["safe_haven"]) / 3
+    empty, after = result.iloc[400 : 400 + days], result.iloc[400 + days :]
+    assert (empty["breadth_stocks"] == 0).all()
+    assert empty["breadth"].isna().all()
+    assert (empty["components_used"] == 3).all()
+    np.testing.assert_allclose(
+        empty["score"], empty[["volatility", "momentum", "safe_haven"]].mean(axis=1)
     )
+    assert (after["breadth_stocks"] == 6).all()
+    assert after["breadth"].notna().all()
+    assert (after["components_used"] == 4).all()
     pd.testing.assert_frame_equal(result.iloc[:400], full.iloc[:400], check_exact=True)
+    expected = loop_components(equity.tolist(), bond.tolist(), universe)
+    pd.testing.assert_frame_equal(result[list(COMPONENTS)], expected, check_freq=False)
+
+
+@pytest.mark.parametrize(("rows", "has_rank"), [(303, False), (304, True)])
+def test_breadth_needs_252_days_that_have_one(rows: int, has_rank: bool) -> None:
+    # Breadth starts on row 49 and 3 later days are empty: row 302 has the 251st value
+    # (302 - 49 + 1 - 3 = 251) and row 303 the 252nd.
+    equity, bond, universe = market(rows)
+    universe.iloc[[100, 200, 201]] = NAN
+    breadth = sentiment_score(equity, bond, universe)["breadth"]
+    assert breadth.iloc[:303].isna().all()
+    assert pd.notna(breadth.iloc[-1]) == has_rank
 
 
 def test_gap_does_not_change_the_other_stocks() -> None:
