@@ -18,9 +18,11 @@ build-backend = "uv_build"
 dev = [
     "exchange-calendars>=4.13.4",
     "httpx2>=2.18.1",
+    "hypothesis>=6.177.3",
     "import-linter>=2.18",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "python-dotenv>=1.2.4",
     "ruff>=0.17.8",
 ]
@@ -44,6 +46,12 @@ module-root = ""
 testpaths = ["apps/api/tests", "packages/quanttouchstone/tests", "pipelines/tests", "scripts/tests"]
 pythonpath = ["scripts"]
 addopts = ["--import-mode=importlib", "--strict-markers", "-rs"] # -rs: say why a test was skipped
+
+# `make test` checks the limits of spec 12, section 1. scripts/ and the web app are not measured.
+[tool.coverage.run]
+branch = true
+source = ["apps/api/app", "packages/quanttouchstone/src", "pipelines"]
+omit = ["*/tests/*"]
 
 [tool.ruff]
 line-length = 100

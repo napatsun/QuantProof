@@ -133,8 +133,8 @@ CRUD: `/watchlists`, `/portfolios`, `/alerts`, forward test: `GET /forward`, `PO
 | GET | `/ai/status` | D O | เปิดอยู่ไหมและเหตุผลถ้าปิด, `data_scope` สูงสุดที่ใช้ได้, แหล่งที่อ่านได้, ผู้ให้บริการและชื่อโมเดล, `evaluated`, เวลารีเซ็ต, จำนวนที่เหลือ (ผู้เยี่ยมชมแนบใบผ่านถ้ามี) |
 | GET | `/ai/examples` | D O | คำตอบที่บันทึกไว้ ไม่ใช้โควตา |
 | POST | `/ai/chat` | D O | SSE เฟส 4 เฉพาะ owner ผู้เยี่ยมชมได้ `AI_DISABLED` จนกว่า `AI_VISITOR_ENABLED=true` แล้วต้องมี `X-Visitor-Ticket` |
-| GET | `/news?symbol=` | D O | เดโมเป็นข่าวสมมติ owner เป็นข่าวจริงจาก Finnhub พร้อม `published_at` และ `analyzable: false` |
-| GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ |
+| GET | `/news?symbol=&locale=` | D O | เดโมเป็นข่าวสมมติ owner เป็นข่าวจริงจาก Finnhub พร้อม `published_at` และ `analyzable: false` ทุกข่าวมี `translated_title` และ `translated_summary` ซึ่งมาจากบทวิเคราะห์ที่ `/news/{id}/analysis` คืนใน `locale` เดียวกัน ถ้าไม่มีบทวิเคราะห์ หรือเป็นข่าวจริง หรือ `locale=en` เป็น `null` endpoint นี้ไม่เรียก LLM |
+| GET | `/news/{id}/analysis?locale=` | D O | เดโมเป็นผลที่บันทึกไว้ ซึ่งโมเดลจริงสร้างในเฟส 4 |
 | POST | `/news/{id}/analyze` | O | เฉพาะข่าวจำลอง ถ้ามีผลอยู่แล้วคืนของเดิม ไม่เรียกซ้ำ ข่าวจริงตอบ `403 AI_SOURCE_BLOCKED` เสมอ ไม่ว่าสวิตช์ใดเปิด |
 
 ```json
@@ -181,7 +181,7 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 | `POST /backtests/{id}/sensitivity` | ไม่มี ระบบเก็บ `{"run_id": "…"}` ใน `jobs.request` (04 ข้อ 5) |
 | `POST /backtests/{id}/audit` | `paths` 1,000–10,000 เริ่มต้น 10,000 (`hosted` 2,000), `seed` |
 
-`grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ชุดที่ผิดเงื่อนไข เช่น `fast ≥ slow` ตัดออกและแจ้งจำนวนใน `warnings` ถ้าชุดในคำขอมาจาก sensitivity ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
+`grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ค่านอกช่วง ผิดชนิด หรือชื่อผิดตอบ `422 VALIDATION` พร้อมบอกจุดที่ผิด พารามิเตอร์ที่ไม่อยู่ใน `grid` ใช้ค่าจาก `params` ตัดเฉพาะชุดที่ผิดเงื่อนไขร่วม เช่น `fast ≥ slow` และแจ้งจำนวนใน `warnings` ชุดที่ซ้ำกันนับครั้งเดียว ถ้าชุดในคำขอมาจาก sensitivity ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
 
 **ช่วงวันเริ่มต้นของ backtest:** ถ้า family มี run ของสินทรัพย์นั้นแล้ว ใช้ `start` และ `end` ของ run ล่าสุดของสินทรัพย์นั้นใน family ไม่เช่นนั้นใช้ 1,260 วันล่าสุด เพราะ permutation, PBO และ walk-forward เทียบเฉพาะ config ที่ช่วงวันตรงกัน (07 ข้อ 4) ถ้าช่วงเลื่อนไปทุกวัน กลุ่มจะแตกและ G5 จะผ่านง่ายเกินจริง
 - ส่งช่วงที่ไม่ตรงกับ run ล่าสุดนั้นได้ แต่ได้ warning `WINDOW_MISMATCH`
