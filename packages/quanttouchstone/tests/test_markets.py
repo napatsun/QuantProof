@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from quanttouchstone.backtest import US_COSTS, run_backtest
-from quanttouchstone.montecarlo.markets import _relative_volatility, simulate_market
+from quanttouchstone.montecarlo._random import STREAMS, stream
+from quanttouchstone.montecarlo.markets import _directions, _relative_volatility, simulate_market
 
 MODELS = ["gbm", "regime"]
 both = pytest.mark.parametrize("model", MODELS)
@@ -145,3 +146,57 @@ def test_bad_arguments(name: str, value: float) -> None:
 def test_unknown_model() -> None:
     with pytest.raises(ValueError, match="gbm or regime"):
         simulate("garch")
+
+
+@pytest.mark.parametrize("sharpe", [0.8, 1.6, 2.4, 3.2])
+def test_sharpe_of_someone_who_knows_the_trend(sharpe: float) -> None:
+    """Long or short with the trend, without costs, above the mean return of the market."""
+    days = 400_000
+    returns = log_returns(simulate("gbm", days=days, mean_return=0.02, trend_sharpe=sharpe))
+    up = _directions(stream(42, "trend_market").random(days))[1:]
+    earned = up * (returns - (0.02 - 0.2**2 / 2) / 252)
+    found = earned.mean() / earned.std() * math.sqrt(252)
+    assert found == pytest.approx(sharpe, abs=4 * math.sqrt(252 / days))
+
+
+def test_length_of_the_trends() -> None:
+    up = _directions(np.random.default_rng(1).random(2_000_000))
+    changes = np.flatnonzero(np.diff(up))
+    assert np.diff(changes).mean() == pytest.approx(125, rel=0.04)
+    assert set(np.unique(up)) == {-1, 1}
+    first = [_directions(np.random.default_rng(seed).random(2))[0] for seed in range(2_000)]
+    assert np.mean(first) == pytest.approx(0, abs=0.09)
+
+
+def test_a_trend_only_adds_to_the_gbm() -> None:
+    """The step is S * daily volatility / sqrt(A), up or down, on top of the same noise."""
+    plain, trend = simulate("gbm"), simulate("gbm", trend_sharpe=1.6)
+    steps = log_returns(trend) - log_returns(plain)
+    assert np.abs(steps) == pytest.approx(1.6 * 0.2 / 252, rel=1e-6)
+    pd.testing.assert_frame_equal(simulate("gbm", trend_sharpe=0), plain)
+    assert (trend["low"] <= trend[["open", "close"]].min(axis=1)).all()
+    assert (trend["high"] >= trend[["open", "close"]].max(axis=1)).all()
+
+
+@pytest.mark.parametrize("sharpe", [-1, math.nan, math.inf])
+def test_bad_trend(sharpe: float) -> None:
+    with pytest.raises(ValueError, match="trend_sharpe must be"):
+        simulate("gbm", trend_sharpe=sharpe)
+
+
+def test_no_trend_in_the_regime_model() -> None:
+    with pytest.raises(ValueError, match="needs the gbm model"):
+        simulate("regime", trend_sharpe=1)
+
+
+def test_the_older_streams_stay_the_same() -> None:
+    """A new stream goes to the end, so no older result changes."""
+    assert [int(stream(42, name).integers(2**31)) for name in STREAMS] == [
+        1754848187,
+        1437977203,
+        1995730505,
+        1452523419,
+        152828294,
+        1706869571,
+        545492660,
+    ]

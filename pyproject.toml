@@ -45,6 +45,7 @@ module-root = ""
 [tool.pytest]
 testpaths = ["apps/api/tests", "packages/quanttouchstone/tests", "pipelines/tests", "scripts/tests"]
 pythonpath = ["scripts"]
+markers = ["slow: breaks the audit on purpose, for the calibration workflow (spec 12, section 1)"]
 addopts = ["--import-mode=importlib", "--strict-markers", "-rs"] # -rs: say why a test was skipped
 
 # `make test` checks the limits of spec 12, section 1. scripts/ and the web app are not measured.
