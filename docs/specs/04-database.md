@@ -163,7 +163,7 @@ CREATE TABLE backtest_runs (
   strategy text NOT NULL,
   instrument_ids integer[] NOT NULL,
   params jsonb NOT NULL,
-  config jsonb NOT NULL,                    -- ช่วงเวลา ต้นทุน เงินต้น
+  config jsonb NOT NULL,                    -- start, end, costs, rf ดูข้อ 5
   seed bigint NOT NULL,
   code_version text NOT NULL,               -- hash ของซอร์ส quanttouchstone ดูข้อ 5
   data_hash text NOT NULL,
@@ -405,6 +405,7 @@ CREATE TRIGGER forward_no_truncate BEFORE TRUNCATE ON forward_signals
 - **`sources`:** ตารางที่คำนวณต่อต้องใส่ทุกแหล่งที่ใช้ รวมแหล่งของข้อมูลต้นทางที่คำนวณมาอีกชั้น ค่าว่างแปลว่าไม่รู้จัก สิทธิ์ใช้แบบที่เข้มที่สุดในรายการ: มี `alpaca`, `finnhub` หรือค่าที่ไม่รู้จักแม้แหล่งเดียว ถือว่าส่งให้ AI และเผยแพร่ไม่ได้
 - **ข้อมูลที่ลบไม่ได้ห้ามมีราคา:** `trials` และ `forward_signals` เก็บได้เฉพาะ config, น้ำหนัก, hash และ Sharpe ห้ามเก็บราคา ชุดผลตอบแทน หรือมูลค่า `backtest_runs.metrics` และ `audit_reports.gates` เก็บได้เฉพาะค่าสรุป ไม่เก็บชุดรายวันหรือราคา
 - `trials.config` เป็น JSON เรียง key ไม่มีช่องว่าง ประกอบด้วย `strategy`, `params`, `instrument_ids` (เรียงแล้ว), `start`, `end`, `costs`, `rf` (`{"series":"UST13W"}` หรือ `{"annual":0.02}`) และ `seed` (เฉพาะกลยุทธ์สุ่ม) `config_hash` คือ SHA-256 ของข้อความนี้
+- **`backtest_runs.config`** มี `start`, `end`, `costs` และ `rf` รูปแบบเดียวกับ `trials.config` ส่วน `strategy`, `params`, `instrument_ids` และ `seed` อยู่ในคอลัมน์ของตัวเอง รวมกันแล้วต้องได้ config และ `config_hash` เดียวกับ `trials` ของ run นั้น (`seed` นับเฉพาะกลยุทธ์สุ่ม) เพราะการนับเพื่อนบ้านของ sensitivity ต้องสร้าง config ของ run กลับมา
 - **แปลงชนิดก่อน hash:** พารามิเตอร์ที่กลยุทธ์ประกาศเป็นจำนวนเต็มเก็บเป็นจำนวนเต็ม ที่เหลือรวม `costs` และ `rf` เก็บเป็นทศนิยม ปัด 10 ตำแหน่ง `k = 2` กับ `k = 2.0` จึงได้ `2.0` และ hash เดียวกัน (ตัวอย่างใน 12 ข้อ 5)
 - **`code_version`** = 12 ตัวแรกของ SHA-256 ของไฟล์ `.py` ทุกไฟล์ใน package `quanttouchstone` เรียงตาม path แต่ละไฟล์ใส่ path, ไบต์ `0`, เนื้อหา, ไบต์ `0` โดย path สัมพัทธ์จากโฟลเดอร์ package และใช้ `/` เช่น `audit/gates.py` เนื้อหาแปลง CRLF เป็น LF ก่อน โค้ดชุดเดียวกันจึงได้ค่าเดียวกันทุกเครื่องและใน Docker คิดครั้งเดียวตอนเริ่ม process ไม่ใช้ git SHA เพราะโค้ดที่แก้แต่ยังไม่ commit จะได้ SHA เดิม
 - **`N`** = จำนวน `config_hash` ที่ไม่ซ้ำใน family + `external_trials` ไม่ใช่จำนวนแถว
