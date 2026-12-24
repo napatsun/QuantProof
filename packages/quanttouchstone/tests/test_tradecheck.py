@@ -28,7 +28,7 @@ from quanttouchstone.tradecheck import (
     check_equity,
     check_trades,
 )
-from quanttouchstone.tradecheck.messages import ANSWERS, LIMITATIONS, REASONS
+from quanttouchstone.tradecheck.messages import ANSWERS, LIMITATIONS, NOTES, REASONS
 from quanttouchstone.tradecheck.reader import (
     CODES,
     MAX_BYTES,
@@ -69,6 +69,19 @@ def trades_with(profits: Any) -> bytes:
     )
 
 
+def trades_on_days(profits: Any) -> bytes:
+    """One line of `profits` for each day, with one trade per column."""
+    first = date(2015, 1, 1)
+    return trades_csv(
+        *(
+            f"S{column},long,{first + timedelta(days=row)},{first + timedelta(days=row)},"
+            f"1,1000,{1000 + float(profit)!r},0"
+            for row, line in enumerate(profits)
+            for column, profit in enumerate(line)
+        )
+    )
+
+
 def equity_with(returns: Any) -> bytes:
     values = 10_000 * np.cumprod(np.concatenate(([1.0], 1 + np.asarray(returns))))
     first = date(2015, 1, 1)
@@ -102,7 +115,8 @@ def noise(count: int, *, mean: float = 0, seed: int = 0) -> Any:
 def test_reference_trades() -> None:
     result = run(trades_csv(*REFERENCE))
     assert result.verdict == "INCONCLUSIVE"
-    assert (result.n_obs, result.wins, result.losses) == (4, 3, 1)
+    assert (result.n_trades, result.n_days) == (4, 4)
+    assert (result.winning_days, result.losing_days) == (3, 1)
     assert result.concentration.total == pytest.approx(126, rel=1e-6)
     assert result.luck.mean == pytest.approx(126 / 4 / 10_000, rel=1e-6)
     assert result.drawdown.actual == pytest.approx(-0.010001961169, rel=1e-6)
@@ -150,9 +164,9 @@ def test_reference_equity() -> None:
 
 def test_extra_cost_can_turn_wins_into_losses() -> None:
     data = trades_with([1.0] * 40)
-    assert (run(data).wins, run(data).losses) == (40, 0)
+    assert (run(data).winning_days, run(data).losing_days) == (40, 0)
     result = run(data, extra_cost_bps=10)  # costs 2 per trade
-    assert (result.wins, result.losses) == (0, 40)
+    assert (result.winning_days, result.losing_days) == (0, 40)
     assert result.costs.break_even_bps is None
     assert result.costs.message == Message(
         "tradecheck.answers.costs.no_profit", {"extra_cost_bps": 10}
@@ -162,11 +176,12 @@ def test_extra_cost_can_turn_wins_into_losses() -> None:
 
 def test_a_result_of_zero_is_neither_win_nor_loss() -> None:
     # 0.1 * 3 - 0.3 is not exactly 0 in floats.
-    zero = "A,long,2026-01-01,2026-01-02,3,1,1.1,0.3"
+    zero = "A,long,2026-01-01,2026-01-03,3,1,1.1,0.3"
     result = run(trades_csv(zero, GOOD))
-    assert (result.n_obs, result.wins, result.losses) == (2, 1, 0)
+    assert (result.n_trades, result.n_days) == (2, 2)
+    assert (result.winning_days, result.losing_days) == (1, 0)
     days = check_equity(equity_csv("2026-01-01,100,0", "2026-01-02,130.1,30.1"), n_tried=1)
-    assert (days.n_obs, days.wins, days.losses) == (1, 0, 0)
+    assert (days.n_days, days.winning_days, days.losing_days) == (1, 0, 0)
 
 
 @pytest.mark.parametrize(("count", "removed"), [(1, 1), (39, 1), (40, 2), (59, 2), (60, 3)])
@@ -241,8 +256,10 @@ def test_more_tries_never_help() -> None:
 
 
 @pytest.mark.parametrize(("count", "enough"), [(29, False), (30, True)])
-def test_minimum_of_trades(count: int, enough: bool) -> None:
-    result = run(trades_with(noise(count)))
+def test_minimum_of_closing_days(count: int, enough: bool) -> None:
+    # Two trades each day: the number of trades is always enough.
+    result = run(trades_on_days(noise(2 * count).reshape(count, 2)))
+    assert (result.n_trades, result.n_days) == (2 * count, count)
     assert (result.verdict != "INCONCLUSIVE") == enough
     assert ("too_few" in keys(result)) == (not enough)
 
@@ -250,7 +267,7 @@ def test_minimum_of_trades(count: int, enough: bool) -> None:
 @pytest.mark.parametrize(("days", "enough"), [(119, False), (120, True)])
 def test_minimum_of_days(days: int, enough: bool) -> None:
     result = check_equity(equity_with(noise(days) / 1_000), n_tried=1)
-    assert (result.n_obs, result.unit) == (days, "days")
+    assert (result.n_days, result.n_trades, result.format) == (days, None, "equity")
     assert (result.verdict != "INCONCLUSIVE") == enough
     if not enough:
         assert result.reasons[0].args == {"unit": "days", "count": 119, "required": 120}
@@ -258,7 +275,7 @@ def test_minimum_of_days(days: int, enough: bool) -> None:
 
 @pytest.mark.parametrize("side", [1, -1])
 @pytest.mark.parametrize(("few", "enough"), [(4, False), (5, True)])
-def test_minimum_of_wins_and_losses(side: int, few: int, enough: bool) -> None:
+def test_minimum_of_winning_and_losing_days(side: int, few: int, enough: bool) -> None:
     values = side * np.array([-2.0] * few + [1.0, 1.5] * 70)
     reason = "too_few_losses" if side == 1 else "too_few_wins"
     for result in (
@@ -283,6 +300,51 @@ def test_limitations_are_always_there() -> None:
         found = run(data, n_tried=7).limitations
         assert [message.key for message in found] == list(LIMITATIONS)
         assert found[2].args == {"n_tried": 7}
+    account = check_equity(equity_with(noise(130) / 1_000), n_tried=7)
+    assert [message.key for message in account.limitations] == [
+        key for key in LIMITATIONS if key != "tradecheck.limitations.overlapping_trades"
+    ]
+    assert account.notes == ()
+
+
+# One result per day
+
+
+def test_trades_that_close_on_the_same_day_are_one_result() -> None:
+    lines = np.random.default_rng(5).normal(1, 10, (40, 3))
+    many, one = run(trades_on_days(lines)), run(trades_with(lines.sum(axis=1)))
+    assert (many.n_trades, many.n_days, one.n_trades) == (120, 40, 40)
+    assert many.verdict == one.verdict
+    for name in ("mean", "low", "high", "sharpe", "dsr"):
+        assert getattr(many.luck, name) == pytest.approx(getattr(one.luck, name)), name
+    assert many.drawdown.actual == pytest.approx(one.drawdown.actual)
+    assert many.drawdown.simulated_95 == pytest.approx(one.drawdown.simulated_95)
+    # These two still look at single trades.
+    assert (many.concentration.removed, one.concentration.removed) == (6, 2)
+    assert many.notes == (Message("tradecheck.notes.daily_results", {"trades": 120, "days": 40}),)
+
+
+def test_many_trades_on_one_day_are_not_enough() -> None:
+    result = run(trades_on_days(noise(200, mean=0.5).reshape(1, 200)))
+    assert (result.verdict, result.n_trades, result.n_days) == ("INCONCLUSIVE", 200, 1)
+    assert result.reasons[0] == Message(
+        "tradecheck.reasons.too_few", {"unit": "closing_days", "count": 1, "required": 30}
+    )
+    assert result.luck.dsr is None
+
+
+def test_wins_and_losses_that_cancel_within_a_day() -> None:
+    result = run(trades_on_days([[0.1, 0.2, -0.3], [5, -6, 0], [5, -4, 0]]))
+    assert (result.n_days, result.winning_days, result.losing_days) == (3, 1, 1)
+
+
+def test_day_of_an_exit_with_an_offset_is_in_utc() -> None:
+    # 2 January 03:00 in Thailand is still 1 January in UTC.
+    late = "A,long,2026-01-01T00:00+07:00,2026-01-02T03:00+07:00,1,100,101,0"
+    early = "A,long,2026-01-01T00:00+07:00,2026-01-01T12:00+07:00,1,100,101,0"
+    assert run(trades_csv(late, early)).n_days == 1
+    without = [row.replace("+07:00", "") for row in (late, early)]
+    assert run(trades_csv(*without)).n_days == 2
 
 
 # The same result for the same history
@@ -319,13 +381,28 @@ def test_random_stream_is_our_own() -> None:
     assert _random.stream_seed(42, "bootstrap") == 8866374238376347831
 
 
+def test_order_and_symbols_within_a_day_do_not_matter() -> None:
+    random = np.random.default_rng(9)
+    _, *rows = trades_on_days(random.normal(1, 10, (40, 8))).decode().split()
+    expected = run(trades_csv(*rows))
+    assert expected.luck.dsr is not None
+    for _ in range(3):
+        random.shuffle(rows)
+        renamed = [f"R{random.integers(1_000)},{row.partition(',')[2]}" for row in rows]
+        assert run(trades_csv(*renamed)) == expected
+
+
 # Simulated histories
 
 
-def share_found(draw: Callable[[np.random.Generator], Any], count: int) -> float:
+def share_found(
+    draw: Callable[[np.random.Generator], Any],
+    count: int,
+    write: Callable[[Any], bytes] = trades_with,
+) -> float:
     found = 0
     for number in range(count):
-        data = trades_with(draw(np.random.default_rng([number, count])))
+        data = write(draw(np.random.default_rng([number, count])))
         found += run(data, initial_capital=100_000, seed=number).verdict == "EVIDENCE_FOUND"
     return found / count
 
@@ -333,6 +410,21 @@ def share_found(draw: Callable[[np.random.Generator], Any], count: int) -> float
 @pytest.mark.parametrize("size", [30, 60, 200])
 def test_luck_is_rarely_called_evidence(size: int) -> None:
     assert share_found(lambda random: random.normal(0, 10, size), 500) <= 0.06
+
+
+@pytest.mark.parametrize(("days", "rho"), [(30, 0.6), (30, 0.9), (60, 0.9)])
+def test_trades_of_a_day_that_move_together_are_not_evidence(days: int, rho: float) -> None:
+    """No skill, ten trades a day, and a part of each result that all trades of the day share."""
+
+    def draw(random: np.random.Generator) -> Any:
+        shared, own = random.normal(0, 10, (days, 1)), random.normal(0, 10, (days, 10))
+        return rho**0.5 * shared + (1 - rho) ** 0.5 * own
+
+    assert share_found(draw, 1_000, trades_on_days) <= 0.06
+
+
+def test_skill_in_many_trades_a_day_is_found() -> None:
+    assert share_found(lambda random: random.normal(3, 10, (30, 5)), 200, trades_on_days) > 0.5
 
 
 @pytest.mark.parametrize(("size", "edge"), [(30, 0.5), (60, 0.5), (200, 0.3)])
@@ -347,7 +439,7 @@ def test_rare_large_losses(monkeypatch: pytest.MonkeyPatch) -> None:
         return np.where(random.random(30) < 0.95, 1, -19) * random.uniform(0.8, 1.2, 30)
 
     assert share_found(draw, 200) <= 0.01
-    monkeypatch.setattr(check, "MIN_LOSSES", 0)
+    monkeypatch.setattr(check, "MIN_LOSING_DAYS", 0)
     assert share_found(draw, 200) > 0.1  # what the rule prevents
 
 
@@ -410,10 +502,10 @@ def test_file_that_cannot_be_read(data: bytes, expected: Problem) -> None:
 
 
 def test_size_limits() -> None:
-    assert run(trades_csv(*[GOOD] * MAX_ROWS)).n_obs == MAX_ROWS
+    assert run(trades_csv(*[GOOD] * MAX_ROWS)).n_trades == MAX_ROWS
     assert problems(trades_csv(*[GOOD] * (MAX_ROWS + 1))) == [Problem("TOO_MANY_ROWS")]
     data = trades_csv(GOOD)
-    assert run(data + b"\n" * (MAX_BYTES - len(data))).n_obs == 1
+    assert run(data + b"\n" * (MAX_BYTES - len(data))).n_trades == 1
 
 
 @pytest.mark.parametrize(
@@ -514,13 +606,6 @@ def test_times_with_an_offset_are_compared_in_utc() -> None:
     ]
 
 
-def test_trades_with_the_same_exit_go_by_entry() -> None:
-    first = "Z,long,2026-01-01,2026-01-03,9,100,101,0"
-    second = "A,long,2026-01-02,2026-01-03,1,100,101,0"
-    rows = read_trades(trades_csv(second, first), None).rows
-    assert [row.symbol for row in rows] == ["Z", "A"]
-
-
 def test_numbers_that_no_float_can_hold() -> None:
     huge = "A,long,2026-01-01,2026-01-02,1e200,1e200,2e200,0"
     with pytest.raises(CsvInvalid) as error:
@@ -614,7 +699,7 @@ FORMATS = {
 def arguments(text: str) -> set[str]:
     """The arguments of an ICU message. Fails for a form that the web app does not expect."""
     names = set()
-    select = re.compile(r"\{(\w+), select, trades \{[^{}]+\} other \{[^{}]+\}\}")
+    select = re.compile(r"\{(\w+), select, (?:trades|closing_days) \{[^{}]+\} other \{[^{}]+\}\}")
     names.update(select.findall(text))
     text = select.sub("", text)
     for name, form in re.findall(r"\{(\w+)(?:, ([^{}]+))?\}", text):
@@ -633,7 +718,7 @@ def load(language: str) -> dict[str, Any]:
 @pytest.mark.parametrize("language", ["th", "en"])
 def test_every_key_has_a_text_with_its_arguments(language: str) -> None:
     messages = load(language)
-    assert set(messages) == {"verdicts", "reasons", "answers", "limitations", "problems"}
+    assert set(messages) == {"verdicts", "reasons", "answers", "limitations", "notes", "problems"}
     reasons = {f"tradecheck.reasons.{key}": parts for key, parts in messages["reasons"].items()}
     assert set(reasons) == set(REASONS)
     for key, parts in reasons.items():
@@ -649,6 +734,9 @@ def test_every_key_has_a_text_with_its_arguments(language: str) -> None:
         f"tradecheck.limitations.{key}": arguments(text)
         for key, text in messages["limitations"].items()
     } == LIMITATIONS
+    assert {
+        f"tradecheck.notes.{key}": arguments(text) for key, text in messages["notes"].items()
+    } == NOTES
     assert set(messages["problems"]) == set(CODES)
     assert set(messages["verdicts"]) == {"INCONCLUSIVE", "NO_EVIDENCE", "EVIDENCE_FOUND"}
     assert not any(arguments(text) for text in messages["problems"].values())
@@ -665,7 +753,7 @@ def test_samples() -> None:
     assert run(trades).verdict == "EVIDENCE_FOUND"
     assert run(trades, n_tried=20).verdict == "NO_EVIDENCE"
     equity = check_equity((WEB / "public/samples/equity.csv").read_bytes(), n_tried=1)
-    assert (equity.verdict, equity.n_obs) == ("NO_EVIDENCE", 250)
+    assert (equity.verdict, equity.n_days) == ("NO_EVIDENCE", 250)
     assert equity.concentration.total > 0
 
 

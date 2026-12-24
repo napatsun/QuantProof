@@ -6,8 +6,9 @@ from types import MappingProxyType
 
 type Argument = float | str
 
-# Every key and the names of its arguments. A test compares them with the texts. `unit` is `trades`
-# or `days`. A reason has three texts: what happened, what it means and what is needed.
+# Every key and the names of its arguments. A test compares them with the texts. A reason has three
+# texts: what happened, what it means and what is needed. `unit` is `trades`, `closing_days` (days
+# on which a trade closed) or `days` (days of an account value).
 REASONS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         f"tradecheck.reasons.{key}": frozenset(names.split())
@@ -45,10 +46,16 @@ LIMITATIONS: Mapping[str, frozenset[str]] = MappingProxyType(
             "dsr_is_estimate": "",
             "depends_on_n_tried": "n_tried",
             "history_not_verified": "",
+            "overlapping_trades": "",
         }.items()
     }
 )
-MESSAGES: Mapping[str, frozenset[str]] = MappingProxyType({**REASONS, **ANSWERS, **LIMITATIONS})
+NOTES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"tradecheck.notes.daily_results": frozenset({"trades", "days"})}
+)
+MESSAGES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {**REASONS, **ANSWERS, **LIMITATIONS, **NOTES}
+)
 
 
 @dataclass(frozen=True)

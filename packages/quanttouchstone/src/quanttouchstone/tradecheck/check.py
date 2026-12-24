@@ -2,11 +2,15 @@
 
 Luck, concentration, costs and drawdown. Only the first one decides the verdict. Returns are those
 of the user: no risk-free rate is deducted (spec 06, section 3).
+
+Trades that close on the same day often move together, so each one is not a new piece of evidence.
+Luck and drawdown therefore use one result per day. Concentration and costs use single trades.
 """
 
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Any, Literal
 
 import numpy as np
@@ -34,23 +38,25 @@ from quanttouchstone.tradecheck.reader import (
     read_trades,
 )
 
-MIN_TRADES = 30
+MIN_CLOSING_DAYS = 30  # days on which a trade closed
 MIN_DAYS = 120  # days with a return
-MIN_WINS = 5
-MIN_LOSSES = 5
+MIN_WINNING_DAYS = 5
+MIN_LOSING_DAYS = 5
 ROUNDS = 2_000
 COST_STEPS = (5, 10, 20)  # bps per side
 MAX_EXTRA_COST = 500
 LARGEST_RETURN = 1e100  # its square still fits in a float
 ROUNDING = 1e-12  # relative: up to this size an amount is a rounding error of 0
+ONLY_FOR_TRADES = "tradecheck.limitations.overlapping_trades"
 
-type Unit = Literal["trades", "days"]
+type Format = Literal["trades", "equity"]
+type DayUnit = Literal["closing_days", "days"]
 type Verdict = Literal["INCONCLUSIVE", "NO_EVIDENCE", "EVIDENCE_FOUND"]
 
 
 @dataclass(frozen=True)
 class Luck:
-    """Per trade or per day. Only `mean` is always there: the rest needs enough data."""
+    """Per day. Only `mean` is always there: the rest needs enough data."""
 
     mean: float
     low: float | None = None
@@ -106,16 +112,20 @@ class Drawdown:
 class TradeCheck:
     verdict: Verdict
     reasons: tuple[Message, ...]
-    unit: Unit
-    n_obs: int
-    wins: int
-    losses: int
-    """A trade or a day of exactly 0 is neither a win nor a loss."""
+    format: Format
+    n_trades: int | None
+    n_days: int
+    """For trades: days on which at least one closed. For an account: days with a return."""
+    winning_days: int
+    losing_days: int
+    """A day of exactly 0 is neither a winning nor a losing day."""
     luck: Luck
     concentration: Concentration
     costs: Costs
     drawdown: Drawdown
     limitations: tuple[Message, ...]
+    notes: tuple[Message, ...]
+    """How the numbers were made. Only for trades."""
     n_tried: int
     seed: int
     rounds: int
@@ -151,17 +161,20 @@ def check_trades(
     table = read_trades(data, columns)
     with np.errstate(over="ignore", invalid="ignore"):
         profits, traded = _profits(table.rows, extra_cost_bps)
-        returns = profits / initial_capital
-        total = _settled(profits.sum(), traded.sum())
-    _check_range(returns, traded)
+    _check_range(profits, traded, profits / initial_capital)
+    volume = math.fsum(traded)
+
+    def add_up(some: Floats) -> float:
+        return _settled(math.fsum(some), volume)
+
+    total = add_up(profits)
+    returns = _closing_days(table.rows, profits, traded) / initial_capital
     return _check(
         returns,
-        unit="trades",
+        n_trades=len(profits),
         drawdowns=_fixed_size_drawdown,
-        concentration=_concentration(
-            profits, total, "trades", lambda rest: _settled(rest.sum(), traded.sum())
-        ),
-        costs=_costs(total, float(traded.sum()), extra_cost_bps),
+        concentration=_concentration(profits, total, "trades", add_up),
+        costs=_costs(total, volume, extra_cost_bps),
         ignored_columns=table.ignored_columns,
         options=options,
     )
@@ -192,7 +205,7 @@ def check_equity(
     _check_range(np.array([concentration.total, concentration.remaining]))
     return _check(
         returns,
-        unit="days",
+        n_trades=None,
         drawdowns=lambda lines: _growth_and_drawdown(lines)[1],
         concentration=concentration,
         costs=Costs(None, (), None, Message("tradecheck.answers.costs.not_enough_data")),
@@ -228,6 +241,19 @@ def _profits(trades: Sequence[Trade], extra_cost_bps: float) -> tuple[Floats, Fl
     return np.where(np.abs(profits) <= ROUNDING * traded, 0.0, profits), traded
 
 
+def _closing_days(trades: Sequence[Trade], profits: Floats, traded: Floats) -> Floats:
+    """The profit of all trades that closed on the same day, for each such day in order.
+
+    `fsum` rounds only once, so the order of the trades within a day changes nothing.
+    """
+    days: dict[date, tuple[list[float], list[float]]] = {}
+    for trade, profit, value in zip(trades, profits, traded, strict=True):
+        day_profits, day_values = days.setdefault(trade.exit_time.date(), ([], []))
+        day_profits.append(profit)
+        day_values.append(value)
+    return np.array([_settled(math.fsum(some), math.fsum(size)) for some, size in days.values()])
+
+
 def _daily_returns(days: Sequence[Day]) -> Floats:
     """Money in or out counts at the end of its day."""
     equity = np.array([day.equity for day in days])
@@ -257,7 +283,7 @@ def _check_range(*numbers: Floats) -> None:
 
 
 def _concentration(
-    values: Floats, total: float, unit: Unit, add_up: Callable[[Floats], float]
+    values: Floats, total: float, unit: Literal["trades", "days"], add_up: Callable[[Floats], float]
 ) -> Concentration:
     removed = max(1, len(values) // 20)
     # Leave out the best ones and keep the rest in order.
@@ -287,14 +313,18 @@ def _costs(total: float, traded: float, extra_cost_bps: float) -> Costs:
 def _check(
     returns: Floats,
     *,
-    unit: Unit,
+    n_trades: int | None,
     drawdowns: Callable[[Floats], Floats],
     concentration: Concentration,
     costs: Costs,
     ignored_columns: int,
     options: _Options,
 ) -> TradeCheck:
-    """`drawdowns` gives the maximum drawdown of each line of returns."""
+    """`returns` has one row per day, also for trades. `n_trades` is None for an account.
+
+    `drawdowns` gives the maximum drawdown of each line of returns.
+    """
+    unit: DayUnit = "days" if n_trades is None else "closing_days"
     wins, losses = int(np.sum(returns > 0)), int(np.sum(returns < 0))
     with np.errstate(over="ignore", invalid="ignore"):
         actual = drawdowns(returns[np.newaxis])
@@ -318,10 +348,11 @@ def _check(
     return TradeCheck(
         verdict=verdict,
         reasons=tuple(reasons),
-        unit=unit,
-        n_obs=len(returns),
-        wins=wins,
-        losses=losses,
+        format="equity" if n_trades is None else "trades",
+        n_trades=n_trades,
+        n_days=len(returns),
+        winning_days=wins,
+        losing_days=losses,
         luck=luck,
         concentration=concentration,
         costs=costs,
@@ -329,6 +360,12 @@ def _check(
         limitations=tuple(
             Message(key, {"n_tried": options.n_tried} if names else {})
             for key, names in LIMITATIONS.items()
+            if n_trades is not None or key != ONLY_FOR_TRADES
+        ),
+        notes=()
+        if n_trades is None
+        else (
+            Message("tradecheck.notes.daily_results", {"trades": n_trades, "days": len(returns)}),
         ),
         n_tried=options.n_tried,
         seed=options.seed,
@@ -337,12 +374,12 @@ def _check(
     )
 
 
-def _missing_data(unit: Unit, count: int, wins: int, losses: int) -> list[Message]:
+def _missing_data(unit: DayUnit, count: int, wins: int, losses: int) -> list[Message]:
     """Every reason why there is too little data for a verdict."""
     needs = {
-        "too_few": (count, MIN_TRADES if unit == "trades" else MIN_DAYS),
-        "too_few_wins": (wins, MIN_WINS),
-        "too_few_losses": (losses, MIN_LOSSES),
+        "too_few": (count, MIN_CLOSING_DAYS if unit == "closing_days" else MIN_DAYS),
+        "too_few_wins": (wins, MIN_WINNING_DAYS),
+        "too_few_losses": (losses, MIN_LOSING_DAYS),
     }
     return [
         Message(f"tradecheck.reasons.{key}", {"unit": unit, "count": number, "required": required})
@@ -386,7 +423,11 @@ def _bootstrap(
 
 
 def _judge(
-    interval: tuple[float, float], ratios: tuple[float, float, float], *, unit: Unit, n_tried: int
+    interval: tuple[float, float],
+    ratios: tuple[float, float, float],
+    *,
+    unit: DayUnit,
+    n_tried: int,
 ) -> tuple[Verdict, list[Message]]:
     """`ratios` is the result of `_dsr`."""
     low, high = interval

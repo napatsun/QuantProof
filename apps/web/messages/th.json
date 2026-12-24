@@ -156,37 +156,37 @@
     },
     "reasons": {
       "too_few": {
-        "what": "มีผลเพียง {count, number} {unit, select, trades {ไม้} other {วัน}}",
+        "what": "มี{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}เพียง {count, number} วัน",
         "meaning": "ข้อมูลน้อยเกินกว่าจะแยกฝีมือออกจากโชค",
-        "required": "ต้องมีอย่างน้อย {required, number} {unit, select, trades {ไม้} other {วัน}}"
+        "required": "ต้องมี{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}อย่างน้อย {required, number} วัน"
       },
       "too_few_wins": {
-        "what": "มี{unit, select, trades {ไม้} other {วัน}}ที่กำไรเพียง {count, number} {unit, select, trades {ไม้} other {วัน}}",
+        "what": "มี{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}ซึ่งได้ผลรวมเป็นกำไรเพียง {count, number} วัน",
         "meaning": "เห็นด้านกำไรน้อยเกินกว่าจะรู้ว่ากำไรได้บ่อยและมากแค่ไหน",
-        "required": "ต้องมี{unit, select, trades {ไม้} other {วัน}}ที่กำไรอย่างน้อย {required, number} {unit, select, trades {ไม้} other {วัน}}"
+        "required": "ต้องมีวันแบบนี้อย่างน้อย {required, number} วัน"
       },
       "too_few_losses": {
-        "what": "มี{unit, select, trades {ไม้} other {วัน}}ที่ขาดทุนเพียง {count, number} {unit, select, trades {ไม้} other {วัน}}",
-        "meaning": "{unit, select, trades {ไม้} other {วัน}}ที่ขาดทุนหนักอาจยังไม่เกิด วิธีที่ชนะบ่อยทีละน้อยแต่แพ้หนักนานๆ ครั้งจะดูดีจนกว่าจะแพ้",
-        "required": "ต้องมี{unit, select, trades {ไม้} other {วัน}}ที่ขาดทุนอย่างน้อย {required, number} {unit, select, trades {ไม้} other {วัน}}"
+        "what": "มี{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}ซึ่งได้ผลรวมเป็นขาดทุนเพียง {count, number} วัน",
+        "meaning": "วันที่ขาดทุนหนักอาจยังไม่เกิด วิธีที่ชนะบ่อยทีละน้อยแต่แพ้หนักนานๆ ครั้งจะดูดีจนกว่าจะแพ้",
+        "required": "ต้องมีวันแบบนี้อย่างน้อย {required, number} วัน"
       },
       "no_dsr": {
-        "what": "ผลของทุก{unit, select, trades {ไม้} other {วัน}}แทบเท่ากัน จึงคำนวณ DSR ไม่ได้",
+        "what": "ผลของทุก{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}แทบเท่ากัน จึงคำนวณ DSR ไม่ได้",
         "meaning": "ไม่มีความผันผวนให้เทียบกับโชค",
-        "required": "ต้องมีผลที่ต่างกันในแต่ละ{unit, select, trades {ไม้} other {วัน}} ตรวจด้วยว่าใส่เงินต้นถูกหรือไม่"
+        "required": "ต้องมีผลที่ต่างกันในแต่ละ{unit, select, closing_days {วันที่ปิดไม้} other {วัน}} ตรวจด้วยว่าใส่เงินต้นถูกหรือไม่"
       },
       "interval": {
-        "what": "ผลเฉลี่ยจริงต่อ{unit, select, trades {ไม้} other {วัน}}น่าจะอยู่ระหว่าง {low, number, ::percent .00} ถึง {high, number, ::percent .00} (ช่วงความเชื่อมั่น 95%)",
+        "what": "ผลเฉลี่ยจริงต่อ{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}น่าจะอยู่ระหว่าง {low, number, ::percent .00} ถึง {high, number, ::percent .00} (ช่วงความเชื่อมั่น 95%)",
         "meaning": "ช่วงนี้มีศูนย์หรือค่าติดลบอยู่ด้วย กำไรที่เห็นจึงอาจเป็นเพราะโชค",
         "required": "ขอบล่างของช่วงต้องมากกว่า 0"
       },
       "dsr": {
-        "what": "ได้ Sharpe {sharpe, number, ::.00} ต่อ{unit, select, trades {ไม้} other {วัน}} ส่วนการลอง {n_tried, number} แบบที่ไม่มีฝีมือเลย ตัวที่ดีที่สุดน่าจะได้ราว {expected_best, number, ::.00}",
+        "what": "ได้ Sharpe {sharpe, number, ::.00} ต่อ{unit, select, closing_days {วันที่ปิดไม้} other {วัน}} ส่วนการลอง {n_tried, number} แบบที่ไม่มีฝีมือเลย ตัวที่ดีที่สุดน่าจะได้ราว {expected_best, number, ::.00}",
         "meaning": "โอกาสที่ผลนี้ดีกว่าโชคคือ {dsr, number, ::percent .0} (DSR โดยประมาณ) ซึ่งยังไม่พอ",
         "required": "DSR ต้องได้อย่างน้อย {dsr_required, number, ::percent .0}"
       },
       "evidence": {
-        "what": "ผลเฉลี่ยจริงต่อ{unit, select, trades {ไม้} other {วัน}}น่าจะอยู่ระหว่าง {low, number, ::percent .00} ถึง {high, number, ::percent .00} และ DSR โดยประมาณคือ {dsr, number, ::percent .0} เมื่อลองมา {n_tried, number} แบบ",
+        "what": "ผลเฉลี่ยจริงต่อ{unit, select, closing_days {วันที่ปิดไม้} other {วัน}}น่าจะอยู่ระหว่าง {low, number, ::percent .00} ถึง {high, number, ::percent .00} และ DSR โดยประมาณคือ {dsr, number, ::percent .0} เมื่อลองมา {n_tried, number} แบบ",
         "meaning": "ผลนี้อธิบายด้วยโชคอย่างเดียวได้ยาก แต่ไม่รับประกันผลในอนาคต",
         "required": "ขอบล่างของช่วงมากกว่า 0 และ DSR อย่างน้อย {dsr_required, number, ::percent .0} ซึ่งผ่านทั้งสองข้อ"
       }
@@ -211,7 +211,8 @@
       "no_risk_free_rate": "ใช้ผลตอบแทนดิบ ไม่หักอัตราปลอดความเสี่ยง จึงยังไม่ได้เทียบกับการฝากเงิน",
       "dsr_is_estimate": "DSR เป็นค่าประมาณ เพราะไม่รู้ผลของแบบอื่นที่ลอง จึงใช้ V = 1/T แทน",
       "depends_on_n_tried": "ผลขึ้นกับจำนวนที่คุณบอกว่าลอง ({n_tried, number} แบบ) ถ้าลองมากกว่านี้ หลักฐานจะอ่อนลง",
-      "history_not_verified": "ระบบจับประวัติปลอมหรือการเลือกโชว์เฉพาะบัญชีที่ดีไม่ได้"
+      "history_not_verified": "ระบบจับประวัติปลอมหรือการเลือกโชว์เฉพาะบัญชีที่ดีไม่ได้",
+      "overlapping_trades": "ไม้ที่ถือช่วงเดียวกันแต่ปิดคนละวันอาจขึ้นลงตามกัน หลักฐานจริงจึงอาจอ่อนกว่าที่แสดง"
     },
     "problems": {
       "FILE_TOO_LARGE": "ไฟล์ใหญ่เกิน 2 MB",
@@ -237,6 +238,9 @@
       "EXIT_BEFORE_ENTRY": "เวลาออกอยู่ก่อนเวลาเข้า",
       "DATE_REPEATED": "วันที่นี้ซ้ำกับแถวก่อนหน้า",
       "FLOW_TOO_LARGE": "เงินเข้าออกต้องน้อยกว่ามูลค่าพอร์ตของวันนั้น ตรวจเครื่องหมายและวันที่"
+    },
+    "notes": {
+      "daily_results": "ไฟล์มี {trades, number} ไม้ ปิดใน {days, number} วัน โชค ฝีมือ และการติดลบคิดจากผลรวมของแต่ละวัน เพราะไม้ที่ปิดวันเดียวกันมักขึ้นลงตามกัน ถ้านับแยกทุกไม้ หลักฐานจะดูแน่นกว่าความจริง ส่วนกำไรกระจุกและต้นทุนยังคิดต่อไม้"
     }
   }
 }

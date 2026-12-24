@@ -89,7 +89,7 @@ class CsvInvalid(ValueError):
 
 @dataclass(frozen=True, order=True)
 class Trade:
-    """The order of the fields is the order of the trades: by exit, then entry, then the rest."""
+    """The order of the fields is the order of the trades: by exit first."""
 
     exit_time: datetime
     entry_time: datetime
