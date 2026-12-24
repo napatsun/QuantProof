@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import numpy as np
+import pandas as pd
 import pytest
 from app.db.market import read_market
 from app.db.trials import DatabaseLedger, config_from_json
@@ -81,7 +82,7 @@ def new_run(connection: Connection, family: UUID, config: Config, market: Market
             "strategy": config.strategy,
             "ids": list(config.instrument_ids),
             "params": json.dumps(content["params"]),
-            "config": json.dumps(rest | {"initial_capital": 1.0}),
+            "config": json.dumps(rest),
             "seed": 42 if config.seed is None else config.seed,
             "data": window_hash(config, market),
         },
@@ -223,6 +224,48 @@ def test_a_failed_row_adds_none(connection: Connection, market: Market) -> None:
     ledger.add([])
     assert ledger.find(base.config_hash, "d", "c") == good
     assert ledger.find(base.config_hash, "e", "c") is None
+
+
+@pytest.mark.parametrize("rf", ["UST13W", 0.02, 0, -0.005])
+@pytest.mark.parametrize(
+    ("strategy", "params", "seed"),
+    [
+        ("sma_cross", {"fast": 20, "slow": 100}, None),
+        ("bollinger", {"n": 20, "k": 2}, None),
+        ("random", {"hold": 10}, 2**40 + 1),
+    ],
+)
+def test_run_gives_back_the_config_of_its_trial(
+    connection: Connection,
+    market: Market,
+    strategy: str,
+    params: dict[str, Any],
+    seed: int | None,
+    rf: float | str,
+) -> None:
+    """`backtest_runs.config` and the other columns of the run (spec 04, section 5)."""
+    rates = pd.Series(0.04, index=market.prices.index)
+    market = replace(market, rates=rates)
+    base = config(market, strategy, params=params, seed=seed, rf=rf)
+    ledger = ledger_for(connection, base, market)
+    record_trials(ledger, [base], market)
+    run = connection.execute(text("SELECT id, config, seed FROM backtest_runs")).one()
+    assert set(run.config) == {"start", "end", "costs", "rf"}
+    assert run.seed == (42 if seed is None else seed)
+
+    connection.execute(
+        text(
+            "INSERT INTO jobs (kind, scope, status, request) VALUES ('sensitivity', 'owner', "
+            "'succeeded', jsonb_build_object('run_id', CAST(:run AS text)))"
+        ),
+        {"run": run.id},
+    )
+    (found,) = ledger.examined()
+    stored = connection.execute(
+        text("SELECT config_hash FROM trials WHERE run_id = :run"), {"run": run.id}
+    ).scalar_one()
+    assert found == base
+    assert found.config_hash == stored
 
 
 @pytest.mark.parametrize("kind", ["sensitivity", "audit"])
