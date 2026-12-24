@@ -237,7 +237,17 @@ Breadth ใช้ 60 บริษัทในเดโม
 | สินทรัพย์อื่น | GBM ต่อปี: `DMGOLD` 4%/15%, `DMSILVER` 4%/28% (correlation กับทอง 0.75), `DMCOIN` 15%/60% (365 วัน) |
 | Sentiment คริปโต | AR(1) สัมประสิทธิ์ 0.95 shock 0.3 แปลงด้วย logistic เป็นจำนวนเต็ม 0–100 รอบค่า 50 |
 
-`qts demo build` เขียนลงฐานข้อมูลแบบ upsert ใน transaction เดียว `instruments.id` เดิมไม่เปลี่ยน และบันทึก `ingest_runs` (`is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>'`) ใช้ตัดสินว่าต้องสร้างใหม่ไหม ผลสแกนคู่ของเดโม (`pair_scans`) เพิ่มเข้าคำสั่งนี้เมื่อทำ Pair Lab ในเฟส 2
+`qts demo build` เขียนลงฐานข้อมูลแบบ upsert ใน transaction เดียว `instruments.id` เดิมไม่เปลี่ยน และรันพร้อมกันไม่ได้ (advisory lock)
+
+**เดโมครบ** หมายถึง 9 ตารางที่ `build_demo_data` คืน มีแถวครบตามชุดข้อมูล: `instruments`, `universes`, `universe_members`, `prices_daily`, `fundamentals`, `valuations_latest`, `corporate_events`, `sentiment_daily`, `news_items` ส่วน `indicators_latest` ของเดโมยังไม่เติม จะเติมเมื่อทำ F-02
+
+**แถวเดโมที่ไม่มีในชุดใหม่** ลบใน transaction เดียวกัน ยกเว้น `instruments` ซึ่งตั้ง `is_active = false` และเก็บ `id` ไว้ เพราะ `trials.config` อ้างถึง ถ้ากลับมาในชุดใหม่ให้เป็น `true` ด้วย `id` เดิม แถวที่ไม่ใช่เดโมห้ามแก้หรือลบ ถ้าแถวแบบนั้นใช้ key เดียวกับเดโมให้หยุดและไม่เขียนอะไร
+
+**บันทึกใน `ingest_runs`:** `is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>:<รุ่นของตัวโหลด>:<seed>'` รุ่นของตัวโหลดคิดแบบเดียวกับ `code_version` จากโฟลเดอร์ `pipelines/demo` ส่วน `expected` และ `received` คือจำนวนแถวรวมของ 9 ตาราง ไม่นับ instrument ที่ `is_active = false` สถานะสำเร็จบันทึกใน transaction เดียวกับข้อมูล ส่วนความล้มเหลวบันทึกหลัง rollback
+
+**`--if-needed`** ข้ามเมื่อรอบที่สำเร็จล่าสุดมี `provider` ตรงกับปัจจุบัน และจำนวนแถวเดโมในฐานข้อมูลเท่ากับ `received` นอกนั้นรวมถึงไม่เคยสำเร็จ ให้สร้างใหม่
+
+ผลสแกนคู่ของเดโม (`pair_scans`) เพิ่มเข้าคำสั่งนี้เมื่อทำ Pair Lab ในเฟส 2
 
 ผล audit ตัวอย่างของเดโมเพิ่มเข้าคำสั่งนี้เมื่อทำ AI tools ในเฟส 4: รัน audit จริง 4 รายการบน `DM01` คือ `sma_cross` 20/100, `rsi_reversion` 30/55, `donchian` 55/20 และ `buy_hold` แยกคนละ family (`N = 1`) ด้วย seed 42 เก็บใน `jobs` เป็น `kind = 'audit'`, `scope = 'demo'`, `session_id` และ `expires_at` เป็น `NULL` และ `id` คงที่ (UUIDv5) แสดงคำตัดสินตามที่ได้จริง ห้ามเลือกเฉพาะที่ผ่าน
 
