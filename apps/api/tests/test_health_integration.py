@@ -1,6 +1,5 @@
-"""Needs a real Postgres. Set TEST_DATABASE_URL to run it, as CI does."""
+"""Needs a real Postgres: see conftest.py in the root folder."""
 
-import os
 from collections.abc import Iterator
 
 import pytest
@@ -10,21 +9,10 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def database_url() -> str:
-    url = os.environ.get("TEST_DATABASE_URL", "")
-    if not url:
-        reason = "TEST_DATABASE_URL is not set, so there is no test database"
-        if os.environ.get("CI"):
-            pytest.fail(reason)
-        pytest.skip(reason)
-    return url
-
-
-@pytest.fixture
-def client(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(server_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("RUN_MODE", "local")
     monkeypatch.setenv("API_JWT_SECRET", "x" * 32)
-    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DATABASE_URL", server_url)
     get_engine.cache_clear()
     yield TestClient(create_app())
     get_engine().dispose()

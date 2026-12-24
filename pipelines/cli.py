@@ -7,7 +7,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from app.db.engine import get_engine
 from quanttouchstone.audit.calibration import FULL, Settings, calibrate, markdown
+from quanttouchstone.synthetic import DEFAULT_SEED
+
+from pipelines import demo
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -15,6 +19,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.set_defaults(run=None)
     commands = parser.add_subparsers(title="commands")
     _add_calibration(commands.add_parser("calibration", help="test the audit on simulated markets"))
+    _add_demo(commands.add_parser("demo", help="load the made-up demo data"))
     arguments = parser.parse_args(argv)
     if arguments.run is None:
         parser.print_help()
@@ -55,3 +60,28 @@ def _run_calibration(arguments: argparse.Namespace) -> int:
     (arguments.out / "calibration.md").write_text(text, encoding="utf-8")
     print(text)
     return 0 if result.passed else 1
+
+
+def _add_demo(parser: argparse.ArgumentParser) -> None:
+    build = parser.add_subparsers(required=True).add_parser(
+        "build", help="write the demo data to DATABASE_URL (spec 03, section 10)"
+    )
+    build.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    build.add_argument(
+        "--if-needed", action="store_true", help="do nothing if this demo is complete already"
+    )
+    build.set_defaults(run=_run_demo_build)
+
+
+def _run_demo_build(arguments: argparse.Namespace) -> int:
+    if not os.environ.get("DATABASE_URL"):
+        print("qts demo build: DATABASE_URL is not set", file=sys.stderr)
+        return 1
+    try:
+        outcome = demo.build_demo(get_engine(), arguments.seed, if_needed=arguments.if_needed)
+    except demo.ERRORS as error:
+        print(f"qts demo build: FAILED: {demo.describe(error)}", file=sys.stderr)
+        return 1
+    what = "built" if outcome.built else "already complete, skipped"
+    print(f"demo data {what}: {outcome.rows:,} rows up to {outcome.data_through}")
+    return 0

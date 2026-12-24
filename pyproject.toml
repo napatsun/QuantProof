@@ -5,7 +5,10 @@ name = "quanttouchstone-pipelines"
 version = "0.1.0"
 description = "QuantTouchstone scheduled jobs and the qts command"
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "quanttouchstone",
+    "quanttouchstone-api", # only app.db, checked by import-linter
+]
 
 [project.scripts]
 qts = "pipelines.cli:main"
@@ -38,6 +41,10 @@ yfinance = [
 [tool.uv.workspace]
 members = ["apps/api", "packages/quanttouchstone"]
 
+[tool.uv.sources]
+quanttouchstone = { workspace = true }
+quanttouchstone-api = { workspace = true }
+
 [tool.uv.build-backend]
 module-name = "pipelines"
 module-root = ""
@@ -62,13 +69,15 @@ extend-exclude = ["docs"] # code samples in the specs
 select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["S101", "S105", "S603"]
+"**/tests/**" = ["S101", "S105", "S603", "S608"]
+"conftest.py" = ["S101", "S603", "S608"]
 "scripts/dev.py" = ["S603", "S607"] # starts fixed local commands only
+"scripts/with_test_database.py" = ["S603", "S607"] # the same, and the command of the Makefile
 
 [tool.mypy]
 strict = true
 mypy_path = "scripts:apps/api:packages/quanttouchstone/src"
-files = ["apps/api/app", "packages/quanttouchstone/src", "pipelines", "scripts"]
+files = ["apps/api/app", "packages/quanttouchstone/src", "pipelines", "scripts", "db/migrations"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -134,3 +143,19 @@ name = "montecarlo must not know the audit"
 type = "forbidden"
 source_modules = ["quanttouchstone.montecarlo"]
 forbidden_modules = ["quanttouchstone.audit"]
+
+[[tool.importlinter.contracts]]
+name = "pipelines may use app.db and no other part of the API"
+type = "forbidden"
+source_modules = ["pipelines"]
+forbidden_modules = ["app"]
+ignored_imports = ["pipelines.** -> app.db", "pipelines.** -> app.db.**"]
+unmatched_ignored_imports_alerting = "none"
+
+# `exhaustive`: a new module of the API must be added here, so it cannot escape the rule.
+[[tool.importlinter.contracts]]
+name = "app.db must not know the rest of the API"
+type = "layers"
+containers = ["app"]
+layers = ["main : startup : routers : services : auth : llm", "db"]
+exhaustive = true
