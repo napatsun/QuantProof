@@ -96,6 +96,7 @@ quanttouchstone/
 ├── db/migrations/
 ├── docs/
 │   ├── specs/               # เอกสารชุดนี้
+│   ├── calibration.md       # ผล calibration ฉบับสรุป (12 ข้อ 4)
 │   ├── decisions/           # ผลเฟส 0 และการตัดสินใจ
 │   └── runbooks/            # วิธีตั้งเวลา, กู้ข้อมูล, key หลุด
 ├── scripts/                 # สร้าง .env ครั้งแรก
@@ -106,6 +107,10 @@ quanttouchstone/
 - CSV ตัวอย่างของ Trade Check อยู่ใน `apps/web/public/samples/`
 
 ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quanttouchstone` ได้ แต่ `quanttouchstone` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
+
+ใน `quanttouchstone` ตรวจอีก 2 ข้อด้วยวิธีเดียวกัน
+- ตัวสุ่มของ `montecarlo` (`__init__`, `_bootstrap`, `_random`) ห้าม import `metrics` หรือ `backtest` ทั้งทางตรงและทางอ้อม เพราะ `metrics` เรียกใช้ตัวสุ่มนี้ วิธีที่ต้องใช้สองตัวนั้นอยู่ในโมดูลย่อยที่ผู้เรียก import ตรง
+- ทั้ง `montecarlo` ห้าม import `audit`
 
 ## 5. ข้อจำกัดของบริการฟรีและทางรับมือ
 ตัวเลขตรวจเมื่อ 22 ธ.ค. 2026 จากหน้าเว็บของผู้ให้บริการหรือบทความเปรียบเทียบ **ต้องยืนยันซ้ำในเฟส 0**

@@ -7,7 +7,7 @@ import itertools
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import date
 from functools import cached_property
 from hashlib import sha256
@@ -79,6 +79,11 @@ class Config:
         }
         for name, value in standard.items():
             object.__setattr__(self, name, value)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """For other processes: the read-only `params` cannot be pickled as they are."""
+        values = {item.name: getattr(self, item.name) for item in fields(self)}
+        return Config, tuple((values | {"params": dict(self.params)}).values())
 
     @cached_property
     def json(self) -> str:

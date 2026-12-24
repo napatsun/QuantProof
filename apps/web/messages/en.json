@@ -1,0 +1,246 @@
+{
+  "audit": {
+    "data": {
+      "fail": {
+        "what": "There are {days, number} days with a return ({days_status, select, fail {not met} other {met}}), {entries, number} entries ({entries_status, select, fail {not met} other {met}}), and the asset is held on {held_share, number, ::percent .0} of the days ({held_status, select, fail {not met} other {met}}).",
+        "meaning": "There is too little data or too little timing to test, so good timing and chance cannot be told apart yet.",
+        "required": "At least {days_required, number} days, at least {entries_required, number} entries, and holding on {held_min, number, ::percent .0} to {held_max, number, ::percent .0} of the days."
+      }
+    },
+    "look_ahead": {
+      "fail": {
+        "what": "The signal of {signal_date} changes when the data after {cut_date} is cut off. This happens on {changed, number} of {checked, number} checked days.",
+        "meaning": "The strategy uses data from the future, so none of its results can be used.",
+        "required": "No signal may change on any checked day."
+      }
+    },
+    "dsr": {
+      "fail": {
+        "what": "The Sharpe ratio is {sharpe, number, ::.00} after trying {n_trials, number} variants in total.",
+        "meaning": "Luck can still explain a result this good, given the number of variants tried.",
+        "required": "A Sharpe ratio of at least {sharpe_required, number, ::.00}."
+      },
+      "out_of_reach": {
+        "what": "The Sharpe ratio is {sharpe, number, ::.00} after trying {n_trials, number} variants in total, and the returns have very extreme days (kurtosis {kurtosis, number, ::.0}, normal is 3).",
+        "meaning": "The result depends on so few days that it cannot be told apart from luck.",
+        "required": "No Sharpe ratio is enough for this data. It takes more data or returns with fewer extreme days."
+      },
+      "too_few_returns": {
+        "what": "There are only {days, number} days with a return.",
+        "meaning": "This is too little data for a Sharpe ratio.",
+        "required": "At least {days_required, number} days before it can be computed."
+      },
+      "zero_deviation": {
+        "what": "The excess return is the same on every day, for example because the asset is never held.",
+        "meaning": "There is no result to compare with luck.",
+        "required": "Holding periods that make the return vary from day to day."
+      },
+      "no_standard_error": {
+        "what": "The Sharpe ratio is {sharpe, number, ::.00}, but the returns have a very unusual shape (skewness {skewness, number, ::.00}, kurtosis {kurtosis, number, ::.00}).",
+        "meaning": "The error of the Sharpe ratio cannot be computed, so nothing can be said about luck.",
+        "required": "Data whose returns are not limited to a few values."
+      }
+    },
+    "pbo": {
+      "info": {
+        "what": "The PBO is {pbo, number, ::percent .0} over {configs, number} variants.",
+        "meaning": "This is how often the best variant in one half of the data is no better than the middle in the other half. It shows whether choosing the best one helps, not whether the strategy makes money.",
+        "required": "There is no threshold. This is for information and does not change the verdict."
+      },
+      "too_few_configs": {
+        "what": "There are {configs, number} variants to compare.",
+        "meaning": "This is too few for the PBO to mean anything, so the check does not apply and does not change the verdict.",
+        "required": "At least {configs_required, number} variants before it is computed."
+      },
+      "too_few_days": {
+        "what": "There are {days, number} days of data.",
+        "meaning": "Each half of the data is too short for a Sharpe ratio. This does not change the verdict.",
+        "required": "At least {days_required, number} days before it is computed."
+      },
+      "no_splits": {
+        "what": "No way to split the data leaves any of the {configs, number} variants to choose from.",
+        "meaning": "The returns hardly vary in the half that chooses. This does not change the verdict.",
+        "required": "At least one split where the returns vary in the half that chooses."
+      }
+    },
+    "permutation": {
+      "fail": {
+        "what": "With randomly shifted timing, {p_value, number, ::percent .0} of the rounds do as well as this.",
+        "meaning": "Random timing often does equally well, so this cannot be told apart from luck yet.",
+        "required": "At most {p_value_max, number, ::percent .0}."
+      },
+      "zero_deviation": {
+        "what": "The excess return is the same on every day, for example because the asset is never held.",
+        "meaning": "There is no timing to test.",
+        "required": "Holding periods that make the return vary from day to day."
+      },
+      "too_few_shifts": {
+        "what": "With {days, number} days of returns, the timing can only be shifted in {shifts, number} ways.",
+        "meaning": "This is too few to compare with chance.",
+        "required": "At least {shifts_required, number} shifts, which takes at least {days_required, number} days or shorter parameters."
+      }
+    },
+    "walk_forward": {
+      "fail": {
+        "what": "On unseen days the Sharpe ratio is {sharpe, number, ::.00}, compared with {train_sharpe, number, ::.00} when choosing ({efficiency, number, ::percent .0}).",
+        "meaning": "The result gets much weaker on new data, so the choice may fit the past too closely.",
+        "required": "At least {efficiency_required, number, ::percent .0} of the value when choosing."
+      },
+      "no_test_sharpe": {
+        "what": "The {folds, number} unseen periods have no Sharpe ratio, because the excess return is the same on every day.",
+        "meaning": "The chosen variants never held the asset on new data, so nothing shows that they still work.",
+        "required": "Holding the asset on unseen days, with a positive Sharpe ratio of at least {efficiency_required, number, ::percent .0} of the value when choosing."
+      },
+      "train_not_positive": {
+        "what": "The best variants have a mean Sharpe ratio of {train_sharpe, number, ::.00} when choosing, and {sharpe, number, ::.00} on unseen days.",
+        "meaning": "Even the best variants had no excess gain when choosing, so there is nothing to confirm on new data.",
+        "required": "A positive mean Sharpe ratio when choosing, and at least {efficiency_required, number, ::percent .0} of it on unseen days."
+      },
+      "no_folds": {
+        "what": "There are {days, number} days of data, which is too short for one period to choose and one to test.",
+        "meaning": "The strategy cannot be tested on unseen data yet.",
+        "required": "At least {days_required, number} days."
+      },
+      "no_choice": {
+        "what": "No variant has a Sharpe ratio when choosing in any of the {folds, number} periods, so only cash was held.",
+        "meaning": "Nothing was chosen, so there is nothing to test on new data.",
+        "required": "At least one period with a variant that holds the asset when choosing."
+      }
+    },
+    "cost_stress": {
+      "fail": {
+        "what": "With twice the costs, {cost_bps, number, ::.0} bps per side, the total return is {total_return, number, ::percent .0}.",
+        "meaning": "The gain is so thin that higher costs than expected can remove it.",
+        "required": "A total return above 0 with twice the costs. The break-even point is now {break_even_bps, number, ::.0} bps per side."
+      },
+      "no_trades": {
+        "what": "There are no trades, so the total return is 0.",
+        "meaning": "There is no gain to test against costs.",
+        "required": "Trades, and a total return above 0 with twice the costs."
+      },
+      "loss_without_costs": {
+        "what": "There is a loss even without costs. With twice the costs, {cost_bps, number, ::.0} bps per side, the total return is {total_return, number, ::percent .0}.",
+        "meaning": "The problem is the signal, not the costs.",
+        "required": "A total return above 0 with twice the costs."
+      }
+    },
+    "sensitivity": {
+      "fail": {
+        "what": "After small changes to the parameters, {positive_share, number, ::percent .0} of {neighbours, number} variants still have a positive Sharpe ratio.",
+        "meaning": "The result depends on the exact parameters, so it may be a coincidence.",
+        "required": "At least {share_required, number, ::percent .0} of the variants."
+      },
+      "no_parameters": {
+        "what": "This strategy has no parameters to change.",
+        "meaning": "The check does not apply to this strategy and does not lower the verdict.",
+        "required": "There is no threshold for a strategy without parameters."
+      },
+      "too_few_neighbours": {
+        "what": "Only {neighbours, number} usable variants are left after small changes to the parameters.",
+        "meaning": "This is too few to tell whether the result survives such changes.",
+        "required": "At least {neighbours_required, number} variants."
+      }
+    },
+    "warnings": {
+      "DIVIDEND_GAP": "{symbol}: {missing, number} dividend payments may be missing from {start} to {end}. The total return may be lower than the true one.",
+      "FEW_ENTRIES": "There are only {entries, number} entries, fewer than {entries_advised, number}, so the result depends on a few moments.",
+      "TRIALS_OUTSIDE_WINDOW": "{trials, number} variants of this asset were tried on other dates. The timing test does not correct for them, but the DSR still counts them.",
+      "EXTERNAL_TRIALS_WITHOUT_SHARPE": "{trials, number} variants tried elsewhere have no Sharpe ratio, so the variance in the DSR comes only from the variants tried here."
+    }
+  },
+  "tradecheck": {
+    "verdicts": {
+      "INCONCLUSIVE": "Not enough data yet",
+      "NO_EVIDENCE": "Cannot be told apart from luck yet",
+      "EVIDENCE_FOUND": "Evidence that it differs from luck"
+    },
+    "reasons": {
+      "too_few": {
+        "what": "There are only {count, number} {unit, select, closing_days {days with a closed trade} other {days}}.",
+        "meaning": "This is too little data to tell skill from luck.",
+        "required": "At least {required, number} {unit, select, closing_days {days with a closed trade} other {days}}."
+      },
+      "too_few_wins": {
+        "what": "Only {count, number} {unit, select, closing_days {days with a closed trade} other {days}} made a total profit.",
+        "meaning": "There are too few gains to know how often they come and how large they are.",
+        "required": "At least {required, number} such days."
+      },
+      "too_few_losses": {
+        "what": "Only {count, number} {unit, select, closing_days {days with a closed trade} other {days}} made a total loss.",
+        "meaning": "The large losses may not have happened yet. A method with many small gains and a rare large loss looks good until that loss comes.",
+        "required": "At least {required, number} such days."
+      },
+      "no_dsr": {
+        "what": "Every {unit, select, closing_days {day with a closed trade} other {day}} has almost the same result, so there is no DSR.",
+        "meaning": "Nothing varies that could be compared with luck.",
+        "required": "Results that differ from day to day. Check the initial capital too."
+      },
+      "interval": {
+        "what": "The true mean result per {unit, select, closing_days {day with a closed trade} other {day}} is likely between {low, number, ::percent .00} and {high, number, ::percent .00} (95% confidence interval).",
+        "meaning": "This range includes zero or a loss, so the profit may be luck.",
+        "required": "The lower end of the range must be above 0."
+      },
+      "dsr": {
+        "what": "The Sharpe ratio is {sharpe, number, ::.00} per {unit, select, closing_days {day with a closed trade} other {day}}. The best of {n_tried, number} tries without any skill would reach about {expected_best, number, ::.00}.",
+        "meaning": "The probability that this result is better than luck is {dsr, number, ::percent .0} (estimated DSR), which is not enough.",
+        "required": "A DSR of at least {dsr_required, number, ::percent .0}."
+      },
+      "evidence": {
+        "what": "The true mean result per {unit, select, closing_days {day with a closed trade} other {day}} is likely between {low, number, ::percent .00} and {high, number, ::percent .00}, and the estimated DSR is {dsr, number, ::percent .0} after {n_tried, number} tries.",
+        "meaning": "Luck alone hardly explains this result, but it does not guarantee future results.",
+        "required": "A lower end above 0 and a DSR of at least {dsr_required, number, ::percent .0}. Both are met."
+      }
+    },
+    "answers": {
+      "concentration": {
+        "spread": "There is still a profit without the best {removed, number} {unit, select, trades {trades} other {days}}.",
+        "concentrated": "The profit is concentrated: without the best {removed, number} {unit, select, trades {trades} other {days}} nothing is left of it.",
+        "no_profit": "There is no total profit, so it cannot depend on a few {unit, select, trades {trades} other {days}}."
+      },
+      "costs": {
+        "break_even": "Costs can rise by {break_even_bps, number, ::.0} bps per side before the profit is gone (after {extra_cost_bps, number, ::.0} bps per side of costs that the file does not include).",
+        "no_profit": "There is no profit even before costs rise, so there is no break-even (after {extra_cost_bps, number, ::.0} bps per side of costs that the file does not include).",
+        "not_enough_data": "Not enough data: a file with account values has no trades, so the effect of costs is unknown."
+      },
+      "drawdown": {
+        "measured": "The largest fall from a high was {drawdown, number, ::percent .0}. There is too little data to estimate how large it could get.",
+        "simulated": "The largest fall from a high was {drawdown, number, ::percent .0}. With the results in random order, 5% of the rounds are worse than {drawdown_95, number, ::percent .0}, and the probability of a fall worse than {level, number, ::percent .0} is {probability, number, ::percent .0}."
+      }
+    },
+    "limitations": {
+      "no_risk_free_rate": "These are raw returns without a deduction for the risk-free rate, so they are not compared with a bank deposit.",
+      "dsr_is_estimate": "The DSR is an estimate: the results of the other tries are unknown, so V = 1/T stands in for them.",
+      "depends_on_n_tried": "The result depends on the number of tries that you gave ({n_tried, number}). With more tries the evidence is weaker.",
+      "history_not_verified": "A fake history, or showing only the good accounts, cannot be detected.",
+      "overlapping_trades": "Trades that were open at the same time but closed on different days may move together, so the real evidence may be weaker than shown."
+    },
+    "problems": {
+      "FILE_TOO_LARGE": "The file is larger than 2 MB.",
+      "FILE_EMPTY": "The file is empty.",
+      "NOT_UTF8": "The file is not UTF-8. Save it again as CSV UTF-8.",
+      "NOT_CSV": "From this row on the file cannot be read as CSV. Look for a quotation mark that is not closed.",
+      "COLUMN_MISSING": "The file does not have this column.",
+      "COLUMN_REPEATED": "The file has this column more than once.",
+      "NO_ROWS": "There is a header but no data.",
+      "TOO_FEW_ROWS": "It takes at least 2 days to have a return.",
+      "TOO_MANY_ROWS": "There are more than 5,000 rows of data.",
+      "NOT_COMPUTABLE": "The numbers in the file or the initial capital are too large or too small to compute with.",
+      "WRONG_CELL_COUNT": "The number of cells differs from the header. Look for a comma inside a number.",
+      "VALUE_MISSING": "The value is missing.",
+      "NOT_A_NUMBER": "This is not a number that can be read. Write it like 1234.5.",
+      "NOT_FINITE": "It must be a finite number, not NaN or infinity.",
+      "NOT_POSITIVE": "It must be above 0.",
+      "NEGATIVE": "It must not be negative.",
+      "UNKNOWN_SIDE": "It must be long, short, buy or sell.",
+      "INVALID_DATE": "This is not a valid date. Write it like YYYY-MM-DD. Entry and exit times may add HH:MM.",
+      "BUDDHIST_YEAR": "This may be a year of the Buddhist era. Subtract 543.",
+      "MIXED_TIME_FORMAT": "The format differs from the rows before it. Either every value has a time of day or none has, and the same goes for the offset.",
+      "EXIT_BEFORE_ENTRY": "The exit is before the entry.",
+      "DATE_REPEATED": "This date is already in a row before it.",
+      "FLOW_TOO_LARGE": "The money in or out must be less than the account value of that day. Check its sign and date."
+    },
+    "notes": {
+      "daily_results": "The file has {trades, number} trades that closed on {days, number} days. Luck and drawdown use the total result of each day, because trades that close on the same day often move together. Counting every trade on its own would make the evidence look stronger than it is. Concentration and costs still use single trades."
+    }
+  }
+}

@@ -209,7 +209,7 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 | `columns` | JSON จับคู่ชื่อมาตรฐานกับชื่อในไฟล์ ไม่ส่งแปลว่าชื่อตรงแล้ว |
 | `initial_capital` | > 0 บังคับเมื่อ `format = trades` |
 | **`n_tried`** | จำนวนกลยุทธ์หรือบัญชีที่ลองรวมอันนี้ จำนวนเต็ม ≥ 1 |
-| `extra_cost_bps` | ค่าธรรมเนียมที่ยังไม่รวม ต่อขา 0–500 เริ่มต้น 0 ใช้กับ `trades` เท่านั้น |
+| `extra_cost_bps` | ค่าธรรมเนียมที่ยังไม่รวม ต่อขา 0–500 เริ่มต้น 0 ใช้กับ `trades` เท่านั้น หักจากทุกไม้ก่อนตอบทุกคำถาม (07 ข้อ 10.2) |
 | `drawdown_level`, `seed` | เหมือน `bootstrap` |
 
 จำนวนรอบ bootstrap คงที่ 2,000 เพราะต้องตอบทันที ไม่มีฟิลด์ `rf` หรือสกุลเงิน เพราะใช้ผลตอบแทนดิบ (06 ข้อ 3)
@@ -270,14 +270,52 @@ POST /api/v1/backtests
   "verdict": "NO_EVIDENCE",
   "n_trials": 1000,
   "gates": [
+    {"id": "G1_DATA", "status": "pass", "affects_verdict": true,
+     "value": {"days": 1259, "entries": 14, "held_share": 0.58},
+     "threshold": {"days": 750, "entries": 3, "held_min": 0.1, "held_max": 0.9},
+     "reason_key": null, "reason_args": {}},
     {"id": "G3_DSR", "status": "fail", "affects_verdict": true,
      "value": 0.717, "threshold": 0.95,
      "reason_key": "audit.dsr.fail",
      "reason_args": {"n_trials": 1000, "sharpe": 1.77, "sharpe_required": 2.25}}
-  ]
+  ],
+  "warnings": [{"code": "TRIALS_OUTSIDE_WINDOW", "args": {"trials": 12}}],
+  "config": {
+    "thresholds": {"G1_DATA": {"days": 750, "entries": 3, "held_min": 0.1, "held_max": 0.9}, "G3_DSR": 0.95},
+    "rounds": 10000, "permutation_rounds": 1020, "pbo_blocks": 16,
+    "g2_cuts": "all", "g2_days_checked": 1259, "g2_days_total": 1259
+  },
+  "seed": 42, "code_version": "…", "data_hash": "…"
 }
 ```
-`status`: `pass`, `fail`, `skipped`, `not_applicable`, `info` ทุกด่านที่ไม่ใช่ `pass` ต้องมี `reason_key` (07 ข้อ 9.3)
+ตัวอย่างย่อเหลือ 2 ด่าน ของจริงมีครบ 8 ด่านทั้งใน `gates` และ `config.thresholds`
+
+- `status`: `pass`, `fail`, `skipped`, `not_applicable`, `info` ทุกด่านที่ไม่ใช่ `pass` ต้องมี `reason_key` และ `reason_args` (07 ข้อ 9.3) ด่านที่ `pass` ทั้งสองเป็น `null` และ `{}`
+- `id`: `G1_DATA`, `G2_LOOK_AHEAD`, `G3_DSR`, `G4_PBO`, `G5_PERMUTATION`, `G6_WALK_FORWARD`, `G7_COST_STRESS`, `G8_SENSITIVITY`
+- `value` และ `threshold` เป็นค่าเดียว คำนวณไม่ได้เป็น `null` ยกเว้น G1 ซึ่งมี 3 เงื่อนไขจึงเป็น object: `value` = `{"days", "entries", "held_share"}` และ `threshold` = `{"days": 750, "entries": 3, "held_min": 0.1, "held_max": 0.9}`
+
+| ด่าน | `value` | `threshold` |
+|---|---|---|
+| G2 | จำนวนวันตัดที่สัญญาณเปลี่ยน | 0 |
+| G4 | PBO | `null` |
+| G5 | p-value | 0.05 |
+| G6 | WFE (Sharpe ของ test > 0 เสมอเมื่อ WFE ≥ 0.5 เพราะตัวหารเป็นบวก) | 0.5 |
+| G7 | ผลตอบแทนรวมที่ต้นทุน 2 เท่า (ต้องมากกว่า) | 0 |
+| G8 | สัดส่วนเพื่อนบ้านที่ Sharpe > 0 | 0.7 |
+
+- ข้อความของ `reason_key` อยู่ใน `messages/{th,en}.json` แต่ละ key มี 3 ส่วน: `what` เกิดอะไร, `meaning` แปลว่าอะไร, `required` ต้องได้เท่าไร
+- ข้อความของ G1 บอกผลของทั้ง 3 เงื่อนไข จึงเห็นว่าข้อไหนไม่ผ่าน `reason_args` มีค่า เกณฑ์ และ `days_status`, `entries_status`, `held_status` เป็น `pass` หรือ `fail`
+- G6 มี `reason_key` แยกแต่ละกรณี: `audit.walk_forward.fail` (WFE ไม่ถึง), `.no_test_sharpe`, `.train_not_positive`, `.no_folds` และ `.no_choice`
+- `permutation_rounds` คือจำนวนรอบที่ใช้จริง ซึ่งน้อยกว่า `rounds` เมื่อมี `k` ให้เลือกน้อยกว่า (07 ข้อ 6.2)
+
+คำเตือนในรายงานเป็น `{code, args}` ไม่เปลี่ยนคำตัดสิน ข้อความอยู่ที่ `audit.warnings.{code}`
+
+| `code` | `args` | เมื่อ |
+|---|---|---|
+| `DIVIDEND_GAP` | `symbol`, `start`, `end`, `missing` | ช่วงที่อาจขาดงวดปันผลซ้อนกับข้อมูลที่ run ใช้ รวม warm-up หนึ่งรายการต่อช่วง ผู้เรียกส่งรายการช่วงเข้ามา |
+| `FEW_ENTRIES` | `entries`, `entries_advised` | เข้าสถานะน้อยกว่า 10 ครั้ง |
+| `TRIALS_OUTSIDE_WINDOW` | `trials` | มี trial ของสินทรัพย์เดียวกันในช่วงวันอื่น |
+| `EXTERNAL_TRIALS_WITHOUT_SHARPE` | `trials` | มี `external_trials` |
 
 ## 7. SSE ของแชท
 

@@ -45,6 +45,7 @@ module-root = ""
 [tool.pytest]
 testpaths = ["apps/api/tests", "packages/quanttouchstone/tests", "pipelines/tests", "scripts/tests"]
 pythonpath = ["scripts"]
+markers = ["slow: breaks the audit on purpose, for the calibration workflow (spec 12, section 1)"]
 addopts = ["--import-mode=importlib", "--strict-markers", "-rs"] # -rs: say why a test was skipped
 
 # `make test` checks the limits of spec 12, section 1. scripts/ and the web app are not measured.
@@ -111,3 +112,25 @@ forbidden_modules = [
     "sqlite3",
     "sqlmodel",
 ]
+
+# `metrics` uses the sampler of `montecarlo`, so the sampler must not lead back to it.
+[[tool.importlinter.contracts]]
+name = "the sampler of montecarlo must not know the metrics or the backtest"
+type = "forbidden"
+source_modules = [
+    "quanttouchstone.montecarlo", # only its __init__: see as_packages
+    "quanttouchstone.montecarlo._bootstrap",
+    "quanttouchstone.montecarlo._random",
+]
+forbidden_modules = [
+    "quanttouchstone.metrics",
+    "quanttouchstone.backtest",
+    "quanttouchstone.backtest.**",
+]
+as_packages = false
+
+[[tool.importlinter.contracts]]
+name = "montecarlo must not know the audit"
+type = "forbidden"
+source_modules = ["quanttouchstone.montecarlo"]
+forbidden_modules = ["quanttouchstone.audit"]
