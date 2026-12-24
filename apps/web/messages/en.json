@@ -147,5 +147,96 @@
       "TRIALS_OUTSIDE_WINDOW": "{trials, number} variants of this asset were tried on other dates. The timing test does not correct for them, but the DSR still counts them.",
       "EXTERNAL_TRIALS_WITHOUT_SHARPE": "{trials, number} variants tried elsewhere have no Sharpe ratio, so the variance in the DSR comes only from the variants tried here."
     }
+  },
+  "tradecheck": {
+    "verdicts": {
+      "INCONCLUSIVE": "Not enough data yet",
+      "NO_EVIDENCE": "Cannot be told apart from luck yet",
+      "EVIDENCE_FOUND": "Evidence that it differs from luck"
+    },
+    "reasons": {
+      "too_few": {
+        "what": "There are only {count, number} {unit, select, trades {trades} other {days}}.",
+        "meaning": "This is too little data to tell skill from luck.",
+        "required": "At least {required, number} {unit, select, trades {trades} other {days}}."
+      },
+      "too_few_wins": {
+        "what": "Only {count, number} {unit, select, trades {trades} other {days}} made a profit.",
+        "meaning": "There are too few gains to know how often they come and how large they are.",
+        "required": "At least {required, number} {unit, select, trades {trades} other {days}} with a profit."
+      },
+      "too_few_losses": {
+        "what": "Only {count, number} {unit, select, trades {trades} other {days}} made a loss.",
+        "meaning": "The large losses may not have happened yet. A method with many small gains and a rare large loss looks good until that loss comes.",
+        "required": "At least {required, number} {unit, select, trades {trades} other {days}} with a loss."
+      },
+      "no_dsr": {
+        "what": "Every {unit, select, trades {trade} other {day}} has almost the same result, so there is no DSR.",
+        "meaning": "Nothing varies that could be compared with luck.",
+        "required": "Results that differ from {unit, select, trades {trade} other {day}} to {unit, select, trades {trade} other {day}}. Check the initial capital too."
+      },
+      "interval": {
+        "what": "The true mean result per {unit, select, trades {trade} other {day}} is likely between {low, number, ::percent .00} and {high, number, ::percent .00} (95% confidence interval).",
+        "meaning": "This range includes zero or a loss, so the profit may be luck.",
+        "required": "The lower end of the range must be above 0."
+      },
+      "dsr": {
+        "what": "The Sharpe ratio is {sharpe, number, ::.00} per {unit, select, trades {trade} other {day}}. The best of {n_tried, number} tries without any skill would reach about {expected_best, number, ::.00}.",
+        "meaning": "The probability that this result is better than luck is {dsr, number, ::percent .0} (estimated DSR), which is not enough.",
+        "required": "A DSR of at least {dsr_required, number, ::percent .0}."
+      },
+      "evidence": {
+        "what": "The true mean result per {unit, select, trades {trade} other {day}} is likely between {low, number, ::percent .00} and {high, number, ::percent .00}, and the estimated DSR is {dsr, number, ::percent .0} after {n_tried, number} tries.",
+        "meaning": "Luck alone hardly explains this result, but it does not guarantee future results.",
+        "required": "A lower end above 0 and a DSR of at least {dsr_required, number, ::percent .0}. Both are met."
+      }
+    },
+    "answers": {
+      "concentration": {
+        "spread": "There is still a profit without the best {removed, number} {unit, select, trades {trades} other {days}}.",
+        "concentrated": "The profit is concentrated: without the best {removed, number} {unit, select, trades {trades} other {days}} nothing is left of it.",
+        "no_profit": "There is no total profit, so it cannot depend on a few {unit, select, trades {trades} other {days}}."
+      },
+      "costs": {
+        "break_even": "Costs can rise by {break_even_bps, number, ::.0} bps per side before the profit is gone (after {extra_cost_bps, number, ::.0} bps per side of costs that the file does not include).",
+        "no_profit": "There is no profit even before costs rise, so there is no break-even (after {extra_cost_bps, number, ::.0} bps per side of costs that the file does not include).",
+        "not_enough_data": "Not enough data: a file with account values has no trades, so the effect of costs is unknown."
+      },
+      "drawdown": {
+        "measured": "The largest fall from a high was {drawdown, number, ::percent .0}. There is too little data to estimate how large it could get.",
+        "simulated": "The largest fall from a high was {drawdown, number, ::percent .0}. With the results in random order, 5% of the rounds are worse than {drawdown_95, number, ::percent .0}, and the probability of a fall worse than {level, number, ::percent .0} is {probability, number, ::percent .0}."
+      }
+    },
+    "limitations": {
+      "no_risk_free_rate": "These are raw returns without a deduction for the risk-free rate, so they are not compared with a bank deposit.",
+      "dsr_is_estimate": "The DSR is an estimate: the results of the other tries are unknown, so V = 1/T stands in for them.",
+      "depends_on_n_tried": "The result depends on the number of tries that you gave ({n_tried, number}). With more tries the evidence is weaker.",
+      "history_not_verified": "A fake history, or showing only the good accounts, cannot be detected."
+    },
+    "problems": {
+      "FILE_TOO_LARGE": "The file is larger than 2 MB.",
+      "FILE_EMPTY": "The file is empty.",
+      "NOT_UTF8": "The file is not UTF-8. Save it again as CSV UTF-8.",
+      "NOT_CSV": "From this row on the file cannot be read as CSV. Look for a quotation mark that is not closed.",
+      "COLUMN_MISSING": "The file does not have this column.",
+      "COLUMN_REPEATED": "The file has this column more than once.",
+      "NO_ROWS": "There is a header but no data.",
+      "TOO_FEW_ROWS": "It takes at least 2 days to have a return.",
+      "TOO_MANY_ROWS": "There are more than 5,000 rows of data.",
+      "NOT_COMPUTABLE": "The numbers in the file or the initial capital are too large or too small to compute with.",
+      "WRONG_CELL_COUNT": "The number of cells differs from the header. Look for a comma inside a number.",
+      "VALUE_MISSING": "The value is missing.",
+      "NOT_A_NUMBER": "This is not a number that can be read. Write it like 1234.5.",
+      "NOT_FINITE": "It must be a finite number, not NaN or infinity.",
+      "NOT_POSITIVE": "It must be above 0.",
+      "NEGATIVE": "It must not be negative.",
+      "UNKNOWN_SIDE": "It must be long, short, buy or sell.",
+      "INVALID_DATE": "This is not a valid date. Write it like YYYY-MM-DD. Entry and exit times may add HH:MM.",
+      "BUDDHIST_YEAR": "This may be a year of the Buddhist era. Subtract 543.",
+      "MIXED_TIME_FORMAT": "The format differs from the rows before it. Either every value has a time of day or none has, and the same goes for the offset.",
+      "EXIT_BEFORE_ENTRY": "The exit is before the entry.",
+      "DATE_REPEATED": "This date is already in a row before it.",
+      "FLOW_TOO_LARGE": "The money in or out must be less than the account value of that day. Check its sign and date."
+    }
   }
 }
