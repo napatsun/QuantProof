@@ -1,6 +1,7 @@
 """`qts demo build` on a real Postgres (spec 03, section 10)."""
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import fields, replace
 from typing import Any
@@ -272,8 +273,9 @@ def test_two_builds_at_once(database: Engine) -> None:
 
     def slow(seed: int) -> DemoData:
         started.set()
-        while waiting() == 0:
-            pass
+        deadline = time.monotonic() + 10
+        while waiting() == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
         return build_demo_data(seed)
 
     def waiting() -> int:

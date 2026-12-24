@@ -140,9 +140,11 @@ def test_code_a_b_a(
     ledger = ledger_for(connection, base, market)
     record_trials(ledger, [base], market)
     (first,) = current_trials(ledger, markets)
+    second = replace(first, code_version="other", sharpe_per_period=9.0)
+    ledger.add([second])
     with monkeypatch.context() as other:
         other.setattr(provenance, "CODE_VERSION", "other")
-        assert current_trials(ledger, markets)[0].code_version == "other"
+        assert current_trials(ledger, markets) == (second,)
     assert current_trials(ledger, markets) == (first,)
     assert (rows(connection), n_trials(ledger)) == (2, 1)
 
