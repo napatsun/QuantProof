@@ -93,7 +93,7 @@ quanttouchstone/
 │   ├── snapshots/           # ผลของ qts snapshot ห้าม commit
 │   └── private/             # รายงาน F-22 แบบหุ้นจริง ห้าม commit
 ├── backups/                 # ผลของ qts backup ห้าม commit
-├── db/migrations/
+├── db/migrations/           # Alembic ที่เดียวที่นิยาม schema ไม่มี SQLAlchemy model
 ├── docs/
 │   ├── specs/               # เอกสารชุดนี้
 │   ├── calibration.md       # ผล calibration ฉบับสรุป (12 ข้อ 4)
@@ -107,6 +107,10 @@ quanttouchstone/
 - CSV ตัวอย่างของ Trade Check อยู่ใน `apps/web/public/samples/`
 
 ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quanttouchstone` ได้ แต่ `quanttouchstone` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
+
+โค้ดฐานข้อมูลอยู่ที่เดียวคือ `app.db` ใน `apps/api` และ `pipelines` ใช้ร่วมด้วย ตรวจอีก 2 ข้อ
+- `pipelines` import จาก `apps/api` ได้เฉพาะ `app.db`
+- `app.db` ห้าม import ส่วนอื่นของ `app` โมดูลใหม่ใน `app` ต้องเพิ่มในกฎนี้ ไม่เช่นนั้น import-linter ไม่ผ่าน
 
 ใน `quanttouchstone` ตรวจอีก 2 ข้อด้วยวิธีเดียวกัน
 - ตัวสุ่มของ `montecarlo` (`__init__`, `_bootstrap`, `_random`) ห้าม import `metrics` หรือ `backtest` ทั้งทางตรงและทางอ้อม เพราะ `metrics` เรียกใช้ตัวสุ่มนี้ วิธีที่ต้องใช้สองตัวนั้นอยู่ในโมดูลย่อยที่ผู้เรียก import ตรง
@@ -158,10 +162,10 @@ quanttouchstone/
 | Hosted (เฟส D) | Neon | จำลองและแหล่งราชการเท่านั้น ทุกบทบาทรวม owner |
 
 คำสั่งเดียวเริ่มระบบ local: `make dev` ทำตามลำดับ
-1. สร้าง `.env` ถ้ายังไม่มี (ข้อ 9)
+1. สร้าง `.env` ถ้ายังไม่มี (ข้อ 9) และหยุดถ้า `DATABASE_URL` ไม่ได้ชี้มาที่เครื่องนี้ (`127.0.0.1`, `localhost` หรือ `::1`) เพราะขั้น 3 และ 4 เขียนฐานข้อมูล ข้อความต้องไม่พิมพ์ URL
 2. เริ่ม Postgres และรอจนพร้อม
 3. รัน migration
-4. รัน `qts demo build --seed 42 --if-needed` ข้ามถ้าชุดเดโมสร้างด้วยโค้ดรุ่นปัจจุบันแล้ว
+4. รัน `qts demo build --seed 42 --if-needed` ข้ามเฉพาะเมื่อเดโมในฐานข้อมูลครบและสร้างด้วยโค้ดกับ seed ชุดปัจจุบัน (03 ข้อ 10)
 5. เริ่ม API และ web
 
 ขั้นใดล้มเหลวให้หยุดพร้อมบอกสาเหตุ ห้ามเปิดเว็บที่เดโมว่าง ต้องทำได้โดยไม่มี key และรันซ้ำได้

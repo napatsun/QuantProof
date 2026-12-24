@@ -5,7 +5,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dev import SYSTEM_VARIABLES, WEB_VARIABLES, service_environments
+import dev
+import pytest
+from dev import (
+    SYSTEM_VARIABLES,
+    WEB_VARIABLES,
+    DevError,
+    require_local_database,
+    service_environments,
+)
+from dotenv import dotenv_values
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -58,3 +67,80 @@ def test_web_variables_match_the_spec() -> None:
         if len(cells) > 2 and "web" in cells[2].split(", "):
             marked.update(re.findall(r"`([A-Z_]+)`", cells[1]))
     assert marked == set(WEB_VARIABLES)
+
+
+LOCAL = "postgresql+psycopg://user:not-shown@127.0.0.1:5432/x"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:5432", "localhost", "[::1]:5432"])
+def test_database_on_this_machine(host: str) -> None:
+    require_local_database(LOCAL.replace("127.0.0.1:5432", host))
+
+
+def test_example_file_is_accepted() -> None:
+    require_local_database(dotenv_values(REPO / ".env.example")["DATABASE_URL"] or "")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        LOCAL.replace("127.0.0.1", "db.example.com"),
+        LOCAL.replace("127.0.0.1", "127.0.0.1.example.com"),
+        LOCAL.replace("127.0.0.1:5432", ""),
+        LOCAL + "?host=db.example.com",
+        LOCAL + "?hostaddr=203.0.113.1",
+        LOCAL + "?service=other",
+        "not-shown",
+        "postgresql://user:not-shown@127.0.0.1:port/x",
+        "",
+    ],
+)
+def test_database_elsewhere_is_refused(url: str) -> None:
+    with pytest.raises(DevError) as error:
+        require_local_database(url)
+    assert "DATABASE_URL in .env" in str(error.value)
+    assert "not-shown" not in str(error.value)
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """What `make dev` starts, without starting it."""
+    started: list[str] = []
+    (tmp_path / ".env").write_text(f"DATABASE_URL={LOCAL}\n")
+    monkeypatch.setattr(dev, "ROOT", tmp_path)
+    monkeypatch.setattr(dev, "require_free_port", lambda *_: None)
+    monkeypatch.setattr(dev, "setup_env", lambda _: None)
+    monkeypatch.setattr(dev, "start_database", lambda: started.append("database"))
+    monkeypatch.setattr(dev, "run_services", lambda: started.append("services"))
+
+    def run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+        assert env["DATABASE_URL"] == LOCAL
+        started.append(command[0])
+        return subprocess.CompletedProcess(command, int(command[0] in failing))
+
+    failing: set[str] = set()
+    monkeypatch.setattr("dev.subprocess.run", run)
+    monkeypatch.setattr(dev, "failing", failing, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return started
+
+
+def test_steps_in_order(steps: list[str]) -> None:
+    assert dev.main() == 0
+    assert steps == ["database", "alembic", "qts", "services"]
+
+
+@pytest.mark.parametrize(("step", "reason"), [("alembic", "migration"), ("qts", "demo data")])
+def test_failed_step_does_not_open_the_web(
+    steps: list[str], capsys: pytest.CaptureFixture[str], step: str, reason: str
+) -> None:
+    dev.failing.add(step)  # type: ignore[attr-defined]
+    assert dev.main() == 1
+    assert steps[-1] == step
+    assert reason in capsys.readouterr().err
+
+
+def test_other_database_is_never_reached(steps: list[str], tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(f"DATABASE_URL={LOCAL.replace('127.0.0.1', 'example.com')}\n")
+    assert dev.main() == 1
+    assert steps == []
