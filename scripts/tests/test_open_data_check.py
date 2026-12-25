@@ -1,6 +1,7 @@
 """All values are made up. Nothing here uses the network."""
 
 import gzip
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -11,6 +12,7 @@ import pytest
 from spikes import open_data_check as check
 
 TODAY = date(2026, 12, 22)
+SINCE = date(2026, 6, 5)
 
 
 EMAIL = "tester@example.invalid"
@@ -57,7 +59,7 @@ def test_eps_of_twelve_months_uses_the_year_to_date_and_not_the_quarter() -> Non
         check.periods(facts, "EarningsPerShareDiluted", check.EPS_UNIT)
     )
     assert (found["value"], found["end"]) == (4.5, DAY("2026-09-30"))
-    result = check.eps_facts(facts, TODAY)
+    result = check.eps_facts(facts, SINCE)
     assert (result["state"], result["method"]) == ("ok", "10-K and 10-Q")
     assert "Q4 only as year - nine months" in result["flags"]
     assert "quarter and year to date end on the same day" in result["flags"]
@@ -68,7 +70,7 @@ def test_a_year_that_ends_in_september_with_53_weeks() -> None:
         number("2025-12-27", 1.0, "2026-01-30", "2025-09-28"),
         number("2026-10-03", 5.0, "2026-11-20", "2025-09-28", "10-K"),
     ]
-    result = check.eps_facts(company(EarningsPerShareDiluted=eps), TODAY)
+    result = check.eps_facts(company(EarningsPerShareDiluted=eps), SINCE)
     assert result["method"] == "10-K"
     assert "fiscal year does not end in December" in result["flags"]
     # A quarter later the first quarters of both years are 7 days further apart than a year.
@@ -96,13 +98,13 @@ def test_eps_before_and_after_a_split_is_noticed(year_on_new_basis: bool) -> Non
     facts = company(
         EarningsPerShareDiluted=eps, WeightedAverageNumberOfDilutedSharesOutstanding=shares
     )
-    flags = check.eps_facts(facts, TODAY)["flags"]
+    flags = check.eps_facts(facts, SINCE)["flags"]
     assert ("the year is moved to the basis after a split" in flags) is not year_on_new_basis
     if not year_on_new_basis:
-        assert check.eps_facts(facts, TODAY)["value"] == pytest.approx(0.4 + 0.35 - 0.3)
+        assert check.eps_facts(facts, SINCE)["value"] == pytest.approx(0.4 + 0.35 - 0.3)
         for row in shares:  # not a usual ratio: no value instead of a wrong one
             row["val"] = 171 if row["val"] == 1000 else row["val"]
-        result = check.eps_facts(facts, TODAY)
+        result = check.eps_facts(facts, SINCE)
         assert (result["state"], result["reason"]) == (
             "missing",
             "EPS before and after a split, ratio not clear",
@@ -116,7 +118,7 @@ def test_the_10_k_and_the_10_q_can_use_different_names() -> None:
         EarningsPerShareDiluted=[eps[1]],
         IncomeLossFromContinuingOperationsPerDilutedShare=[eps[0], *eps[2:]],
     )
-    result = check.eps_facts(facts, TODAY)
+    result = check.eps_facts(facts, SINCE)
     assert (result["state"], len(result["names"])) == ("ok", 2)
     assert "different names in one sum" in result["flags"]
 
@@ -129,20 +131,20 @@ def test_restated_and_amended_eps_uses_the_last_filing() -> None:
         check.periods(facts, "EarningsPerShareDiluted", check.EPS_UNIT)
     )
     assert found["value"] == 3.5
-    flags = check.eps_facts(facts, TODAY)["flags"]
+    flags = check.eps_facts(facts, SINCE)["flags"]
     assert {"EPS of a used period was restated", "an amended filing is used"} <= set(flags)
 
 
 def test_eps_says_why_it_is_not_possible() -> None:
     def reason(eps: list[check.Json]) -> str:
-        return str(check.eps_facts(company(EarningsPerShareDiluted=eps), TODAY)["reason"])
+        return str(check.eps_facts(company(EarningsPerShareDiluted=eps), SINCE)["reason"])
 
     everything = year_and_nine_months(4.0, 3.5, 3.0)
     assert reason(everything[1:]) == "no same months of last year"
     assert reason(everything[:3]) == "no year to date after the last full year"
     assert reason(everything[2:]) == "no full year"
     assert reason([number("2020-12-31", 1.0, "", "2020-01-01", "10-K")]) == "old"
-    assert check.eps_facts(company(), TODAY)["reason"] == "no EPS for the company"
+    assert check.eps_facts(company(), SINCE)["reason"] == "no EPS for the company"
 
 
 def test_eps_is_compared_with_net_income_per_share() -> None:
@@ -155,7 +157,7 @@ def test_eps_is_compared_with_net_income_per_share() -> None:
         facts["facts"]["us-gaap"]["WeightedAverageNumberOfDilutedSharesOutstanding"]["units"][
             "shares"
         ][2]["val"] = 100
-        return [flag for flag in check.eps_facts(facts, TODAY)["flags"] if "net income" in flag]
+        return [flag for flag in check.eps_facts(facts, SINCE)["flags"] if "net income" in flag]
 
     assert flags(400) == []
     assert flags(440) == ["more than 5% from net income / shares"]
@@ -166,7 +168,7 @@ def test_no_debt_is_not_the_same_as_zero_debt() -> None:
     end = "2026-09-30"
 
     def debt(**names: list[check.Json]) -> check.Json:
-        return check.debt_facts(company(**names), end, TODAY)
+        return check.debt_facts(company(**names), end, SINCE)
 
     assert debt()["path"] == "nothing"
     zero = debt(LongTermDebt=[number(end, 0)])
@@ -193,7 +195,7 @@ def test_two_debt_formulas_that_disagree() -> None:
         LongTermDebtCurrent=[number(end, 10)],
         CommercialPaper=[number("2026-06-30", 10)],
     )
-    assert check.debt_facts(facts, "2026-06-30", TODAY)["flags"] == [
+    assert check.debt_facts(facts, "2026-06-30", SINCE)["flags"] == [
         "another date than equity",
         "short-term borrowing is a separate number",
         "short-term borrowing is 10% of long-term debt or more",
@@ -208,9 +210,9 @@ def test_shares_that_look_wrong() -> None:
         EntityCommonStockSharesOutstanding=cover,
         WeightedAverageNumberOfDilutedSharesOutstanding=average,
     )
-    assert len(check.shares_facts(facts, TODAY)["flags"]) == 2
+    assert len(check.shares_facts(facts, SINCE)["flags"]) == 2
     del facts["facts"]["dei"]
-    found = check.shares_facts(facts, TODAY)
+    found = check.shares_facts(facts, SINCE)
     assert found["state"] == "missing"
     assert found["instead"] == ["WeightedAverageNumberOfDilutedSharesOutstanding"]
 
@@ -257,38 +259,68 @@ def test_a_joint_report_never_adds_a_subsidiary() -> None:
         count(6)
 
 
-@pytest.mark.parametrize(
-    ("eps_b", "average", "how", "fits"),
-    [
-        ("0.02", 350.0, "several classes, different EPS", True),  # A is worth 50 of B
-        ("1.00", 305.0, "several classes, the same EPS", True),
-        ("1.00", 150.0, "several classes, the same EPS", False),
-        ("", 305.0, "several classes, no EPS per class", True),
-    ],
+TWO_CLASSES = (
+    ("EntityCentralIndexKey", "7", "2026-09-30", ""),
+    ("TradingSymbol", "TW.B", "2026-09-30", "class=g:CommonClassBMember"),
+    (check.COVER_SHARES, "1", "2026-10-20", "class=g:CommonClassAMember"),
+    (check.COVER_SHARES, "300", "2026-10-20", "class=g:CommonClassBMember"),
+    (check.COVER_SHARES, "900", "2026-10-20", "class=g:PreferredStockMember"),
+    ("EarningsPerShareBasic", "1", "2026-01-01 2026-09-30", "class=x:EquivalentClassAMember"),
+    ("EarningsPerShareBasic", "0.02", "2026-01-01 2026-09-30", "class=x:EquivalentClassBMember"),
 )
-def test_classes_with_other_rights_are_not_just_added(
-    eps_b: str, average: float, how: str, fits: bool
-) -> None:
-    facts = [
-        ("EntityCentralIndexKey", "7", "2026-09-30", ""),
-        ("TradingSymbol", "TW.B", "2026-09-30", "class=g:CommonClassBMember"),
-        (
-            check.COVER_SHARES,
-            "1" if eps_b == "0.02" else "5",
-            "2026-10-20",
-            "class=g:CommonClassAMember",
-        ),
-        (check.COVER_SHARES, "300", "2026-10-20", "class=g:CommonClassBMember"),
-    ]
-    if eps_b:
-        when = "2026-01-01 2026-09-30"
-        facts.append(("EarningsPerShareBasic", "1.00", when, "class=x:EquivalentClassAMember"))
-        facts.append(("EarningsPerShareBasic", eps_b, when, "class=x:EquivalentClassBMember"))
-    report = check.read_report(xbrl(*facts), 7, "10-Q", "2026-10-30")
-    result = check.shares_from_classes(check.class_facts([report], TODAY), "TW.B", average)
-    assert (result["how"], result["own"], result["fits"]) == (how, "B", fits)
-    if eps_b == "0.02":
-        assert result["weights"]["A"] == pytest.approx(50)
+
+
+def classes_of(*more: tuple[str, str, str, str]) -> check.Json:
+    report = check.read_report(xbrl(*TWO_CLASSES, *more), 7, "10-Q", "2026-10-30")
+    return check.class_facts([report], SINCE)
+
+
+def test_the_ratio_of_eps_is_never_used_as_a_rate() -> None:
+    result = check.shares_from_classes(classes_of(), "TW.B", 350.0, "other words, read by hand")
+    assert (result["how"], result["solved"]) == ("no written rate found", False)
+    assert result["by eps"]["A"] == pytest.approx(50)
+    assert "total" not in result
+
+
+def test_a_rate_in_the_report_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    rate = (check.CLASS_RATE, "50", "2026-09-30", "class=g:CommonClassAMember")
+    result = check.shares_from_classes(classes_of(rate), "TW.B", 350.0, "")
+    assert (result["how"], result["total"]) == ("rate in the XBRL file", 350)
+    old = (check.CLASS_RATE, "50", "2025-09-30", "class=g:CommonClassAMember")
+    assert not check.shares_from_classes(classes_of(old), "TW.B", 350.0, "")["solved"]
+    monkeypatch.setitem(check.OFFICIAL_RATES, "TW.B", {"A": 50.0, "B": 1.0})
+    result = check.shares_from_classes(classes_of(), "TW.B", None, "")
+    assert (result["total"], result["solved"]) == (350, True)
+
+
+@pytest.mark.parametrize(("average", "solved"), [(305.0, True), (150.0, False)])
+def test_one_for_one_must_fit_the_average(average: float, solved: bool) -> None:
+    result = check.shares_from_classes(classes_of(), "TW.B", average, "one for one")
+    assert (result["total"], result["solved"]) == (301, solved)
+
+
+class OldAndNew(check.Files):
+    """Two CIKs from memory. The old one has the shares."""
+
+    def __init__(self, old: check.Json) -> None:
+        self.old = old
+
+    def get(self, *_: object) -> bytes:
+        return json.dumps(self.old).encode()
+
+    def needed(self, cik: int, with_year: bool) -> list[check.Json]:
+        return []
+
+
+@pytest.mark.parametrize(("equity", "state"), [([5], "ok"), ([6], "missing"), ([], "missing")])
+def test_an_old_cik_needs_a_common_number(equity: list[float], state: str) -> None:
+    old = company(
+        EntityCommonStockSharesOutstanding=[number("2026-10-20", 10)],
+        StockholdersEquity=[number("2026-09-30", 5)],
+    )
+    new = company(StockholdersEquity=[number("2026-09-30", value) for value in equity])
+    found = check.with_files(OldAndNew(old), new, 2, 1, True, SINCE)
+    assert found["shares"]["state"] == state
 
 
 def test_an_old_cik_is_joined_only_when_the_numbers_agree() -> None:
@@ -335,6 +367,58 @@ def test_the_cover_page_has_the_shares_of_each_class() -> None:
     assert check.cover_classes(html) == ([("TWA", 1), ("TWB", 1), ("", 1)], {"TWA", "TWB", "TWN"})
 
 
+def filing_list(*filings: tuple[str, str, str]) -> check.Json:
+    """(form, filed, end of the period), the newest first."""
+    forms, filed, ends = zip(*filings, strict=True)
+    recent = {
+        "form": list(forms),
+        "filingDate": list(filed),
+        "reportDate": list(ends),
+        "accessionNumber": [f"0-26-{number}" for number in range(len(filings), 0, -1)],
+        "primaryDocument": ["report.htm" for _ in filings],
+    }
+    return {"filings": {"recent": recent}}
+
+
+@pytest.mark.parametrize(("filed_again", "state"), [(False, "ok"), (True, "old")])
+def test_a_young_number_is_old_when_a_newer_report_is_filed(filed_again: bool, state: str) -> None:
+    facts = company(
+        EntityCommonStockSharesOutstanding=[number("2026-07-20", 10)],
+        EarningsPerShareDiluted=[number("2026-06-30", 4.0, "2026-08-10", "2025-07-01", "10-K")],
+        StockholdersEquity=[number("2026-06-30", 5)],
+        LongTermDebt=[number("2026-06-30", 5)],
+    )
+    filings = [("10-K", "2026-08-10", "2026-06-30")]
+    if filed_again:  # all numbers are younger than 200 days, but one quarter late
+        filings.insert(0, ("10-Q", "2026-10-30", "2026-09-30"))
+    body = json.dumps(filing_list(("8-K", "2026-11-09", "2026-11-09"), *filings)).encode()
+    since = check.since_report(check.report_list(body))
+    assert since is not None
+    found = check.measure(facts, since)
+    assert [found[kind]["state"] for kind in ("shares", "eps", "equity")] == [state] * 3
+    assert (found["debt"]["path"] in check.DEBT_WHOLE) is not filed_again
+    young = check.measure(facts, TODAY - check.FRESH)
+    assert [young[kind]["state"] for kind in ("shares", "eps", "equity")] == ["ok"] * 3
+
+
+def test_no_report_means_no_date() -> None:
+    body = json.dumps(filing_list(("8-K", "2026-11-09", "2026-11-09"))).encode()
+    assert check.since_report(check.report_list(body)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("<p>Class B stock is convertible on a one-for-one basis into Class A.</p>", "one for one"),
+        ("Each Class B share converts into one share of Class A stock.", "one for one"),
+        ("Class C stock can be converted into Class A at 4.0000.", "other words, read by hand"),
+        ("Class B has ten votes. Notes are convertible.", "not in the 10-K"),
+    ],
+)
+def test_the_words_about_conversion(text: str, words: str) -> None:
+    assert check.conversion_words(text) == words
+
+
 REFERENCE = """symbol,name,sector,valid_to
 AAA,Aaa Demo,Industrials,
 TW.A,Twin Demo,Real Estate,
@@ -356,7 +440,7 @@ def answers(request: httpx.Request) -> httpx.Response:
         ]
         rows[0]["title"], rows[3]["title"] = "THE AAA DEMO", "SOMEBODY ELSE"
         return httpx.Response(200, json=dict(enumerate(rows)))
-    if path.endswith("CIK0000000001.json"):
+    if path.endswith("companyfacts/CIK0000000001.json"):
         facts = company(
             EntityCommonStockSharesOutstanding=[number("2026-10-20", 10)],
             EarningsPerShareDiluted=year_and_nine_months(4.0, 3.5, 3.0),
@@ -369,11 +453,16 @@ def answers(request: httpx.Request) -> httpx.Response:
     if path == "/Archives/edgar/data/2/0261/R1.htm":
         return httpx.Response(200, text=cover_page(("TW.A", "5"), ("TW.B", "6")))
     if path.endswith("companyfacts/CIK0000000004.json"):  # stops in spring
-        return httpx.Response(200, json=company(StockholdersEquity=[number("2026-03-31", 5)]))
+        return httpx.Response(
+            200, json=company(StockholdersEquity=[number("2026-06-30", 5, "2026-07-30")])
+        )
+    if path == "/submissions/CIK0000000001.json":
+        return httpx.Response(200, json=filing_list(("10-Q", "2026-10-30", "2026-09-30")))
     if path == "/submissions/CIK0000000004.json":
         recent = {
             "form": ["8-K", "10-Q", "10-Q", "10-Q"],
             "filingDate": ["2026-11-01", "2026-10-30", "2026-07-30", "2026-03-31"],
+            "reportDate": ["", "2026-09-30", "2026-06-30", "2026-03-31"],
             "accessionNumber": ["0-26-9", "0-26-8", "0-26-7", "0-26-1"],
             "primaryDocument": ["a.htm", "lag-2026.htm", "b.htm", "c.htm"],
         }
@@ -422,7 +511,7 @@ def test_sec_counts_every_member_and_goes_on_after_a_failure(tmp_path: Path) -> 
     assert found["shares"]["gaps with several classes"] == "1: LAG"
     assert found["shares"]["complete with the cover page, one class"] == "3/6 (50.0%)"
     assert found["shares"]["complete with the cover page, sum of classes too"] == "4/6 (66.7%)"
-    assert found["filed 10-K and 10-Q that the API does not have"] == {"LAG": 2}
+    assert found["filed 10-K and 10-Q that the API does not have"] == {"LAG": 1}
     assert found["equity"]["warnings"] == {"negative or zero": "1: TW.A"}
     assert found["debt"]["warnings"] == {"reported as zero": "1: AAA"}
     assert found["debt"]["not found, which is not zero"] == "3: LAG TW.A TW.B"
@@ -439,6 +528,7 @@ def test_sec_counts_every_member_and_goes_on_after_a_failure(tmp_path: Path) -> 
     assert reports["shares"]["after"] == "2/6 (33.3%)"
     assert reports["shares"]["by cause"]["report is not in the API"] == "1 of 1 solved"
     assert found["failed"]["TW.A (reports)"] == "status 500"
+    assert found["young enough, but not of the newest report"]["equity"] == "1: LAG"
 
     # The second run asks only for what failed, and no file has the email.
     first, asked[:] = len(asked), []
@@ -447,7 +537,7 @@ def test_sec_counts_every_member_and_goes_on_after_a_failure(tmp_path: Path) -> 
         del result["with the reports themselves"]["cost in this run"]
     assert again == found
     failures = ["/api/xbrl/companyfacts/CIK0000000003.json", "/submissions/CIK0000000002.json"]
-    assert (first, sorted(asked)) == (10, failures)
+    assert (first, sorted(asked)) == (11, failures)
     for file in (tmp_path / "cache").iterdir():
         assert EMAIL.encode() not in gzip.decompress(file.read_bytes())
 

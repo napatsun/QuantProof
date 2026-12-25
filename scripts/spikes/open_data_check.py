@@ -12,6 +12,7 @@ again: it continues, and asks again only for what failed or is older than 7 days
 """
 
 import argparse
+import contextlib
 import csv
 import gzip
 import json
@@ -109,6 +110,7 @@ DEBT_WHOLE = (
     "long-term debt with its current part",
     "noncurrent and current part",
 )
+CLASS_RATE = "CommonStockConversionRate"  # V reports it for each class and quarter
 JOIN_USD = ("NetIncomeLoss", "StockholdersEquity", "Assets")
 FILE_NAMES = {
     *DEBT_KNOWN,
@@ -119,10 +121,21 @@ FILE_NAMES = {
     *WEIGHTED_SHARES,
     *BALANCE_SHARES,
     COVER_SHARES,
+    CLASS_RATE,
     "TradingSymbol",
 }
+VALUES = ("shares", "eps", "equity", "debt")
+# Written by the companies, read by hand: note 18 of the BRK 10-Q of 2026-09-30 and "Class B Common
+# Stock Conversions" in the MA 10-K of 2025. BF.B has no rate: its classes cannot be converted.
+OFFICIAL_RATES = {"BRK.B": {"A": 1500.0, "B": 1.0}, "MA": {"A": 1.0, "B": 1.0}}
+NOT_COMMON = re.compile(r"Preferred|Units?$|Diluted|Warrant")
 PREDECESSORS = {"SYY": 96021, "XOM": 34088}  # new holding companies, checked by hand on EDGAR
 DEBT_LIKE = re.compile(r"Debt|Borrowing|Notes|LoansPayable|CommercialPaper|LineOfCredit")
+ONE_FOR_ONE = re.compile(
+    r"(one|share)[- ](for|to)[- ](one|share)\b|1[- ]?(:|for|to)[- ]?1\b|(same|equal) number of"
+    r"|(into|for) (one|1)( \(1\))? (fully paid and non-?assessable )?share",
+    re.IGNORECASE,
+)
 NOT_DEBT = re.compile(
     r"Securities|Receivable|FairValue|FaceAmount|Unamortized|Issuance|Maturit|Capacity|Interest"
     r"|Discount|Premium|AvailableForSale|HeldToMaturity|Collateral|Allowance|Gain|Tax|Investment"
@@ -139,8 +152,8 @@ COUNT_ONLY = {  # normal for most companies, so the symbols say nothing
 }
 SPLIT_RATIOS = (1.5, *range(2, 51))
 SPLIT = 1.4  # the share count of the same period changed this many times: a split, not a buyback
-BEHIND = timedelta(days=130)  # by then a newer quarter is filed, but a 10-K can take 150 days
-FRESH = timedelta(days=200)  # a quarter, plus the time to file it
+SAME_PERIOD = timedelta(days=10)
+FRESH = timedelta(days=200)  # the old rule, only to compare: a quarter, plus the time to file it
 
 Json = dict[str, Any]
 Get = Callable[[str], httpx.Response]
@@ -249,11 +262,12 @@ def rows(company: Json, name: str, unit: str) -> list[Json]:
     return sorted(found, key=lambda fact: fact["filed"])
 
 
-def is_fresh(end: str, today: date) -> bool:
-    return end >= str(today - FRESH)
+def is_fresh(end: str, since: date) -> bool:
+    """`since` follows from the newest report that the company filed, not from the age."""
+    return end >= str(since)
 
 
-def newest(company: Json, names: Iterable[str], unit: str, today: date) -> tuple[str, Json] | None:
+def newest(company: Json, names: Iterable[str], unit: str, since: date) -> tuple[str, Json] | None:
     """The first name with a fresh number, or the least old one.
 
     Of the numbers with the last end, the last filing and then the shortest period wins.
@@ -264,17 +278,17 @@ def newest(company: Json, names: Iterable[str], unit: str, today: date) -> tuple
         if not found:
             continue
         fact = max(found, key=lambda fact: (fact["end"], fact["filed"], fact.get("start", "")))
-        if is_fresh(fact["end"], today):
+        if is_fresh(fact["end"], since):
             return name, fact
         if best is None or fact["end"] > best[1]["end"]:
             best = name, fact
     return best
 
 
-def state(found: tuple[str, Json] | None, today: date) -> str:
+def state(found: tuple[str, Json] | None, since: date) -> str:
     if found is None:
         return "missing"
-    return "ok" if is_fresh(found[1]["end"], today) else "old"
+    return "ok" if is_fresh(found[1]["end"], since) else "old"
 
 
 def moved(before: float, after: float, times: float) -> bool:
@@ -284,22 +298,22 @@ def moved(before: float, after: float, times: float) -> bool:
     return max(before / after, after / before) >= times
 
 
-def shares_facts(company: Json, today: date) -> Json:
-    found = newest(company, [COVER_SHARES], "shares", today)
+def shares_facts(company: Json, since: date) -> Json:
+    found = newest(company, [COVER_SHARES], "shares", since)
     if found and found[1]["val"] <= 0:
         found = None
-    result: Json = {"state": state(found, today), "names": [found[0]] if found else [], "flags": []}
-    average = newest(company, WEIGHTED_SHARES, "shares", today)
-    other = newest(company, BALANCE_SHARES, "shares", today)
+    result: Json = {"state": state(found, since), "names": [found[0]] if found else [], "flags": []}
+    average = newest(company, WEIGHTED_SHARES, "shares", since)
+    other = newest(company, BALANCE_SHARES, "shares", since)
     if result["state"] != "ok":
         result["instead"] = [
-            pair[0] for pair in (other, average) if pair and state(pair, today) == "ok"
+            pair[0] for pair in (other, average) if pair and state(pair, since) == "ok"
         ]
         return result
     assert found is not None  # noqa: S101
     if (
         average
-        and state(average, today) == "ok"
+        and state(average, since) == "ok"
         and moved(average[1]["val"], found[1]["val"], 1.25)
     ):
         wrong = moved(average[1]["val"], found[1]["val"], 500)
@@ -313,12 +327,12 @@ def shares_facts(company: Json, today: date) -> Json:
     return result
 
 
-def debt_facts(company: Json, equity_end: str | None, today: date) -> Json:
+def debt_facts(company: Json, equity_end: str | None, since: date) -> Json:
     """Which formula for debt is possible. Nothing found is never the same as a reported zero."""
 
     def fresh(names: Iterable[str]) -> tuple[str, Json] | None:
-        found = newest(company, names, "USD", today)
-        return found if state(found, today) == "ok" else None
+        found = newest(company, names, "USD", since)
+        return found if state(found, since) == "ok" else None
 
     everything, long_term = fresh(DEBT_ALL), fresh(DEBT_LONG_TERM)
     noncurrent, current = fresh(DEBT_NONCURRENT), fresh(DEBT_CURRENT)
@@ -336,7 +350,7 @@ def debt_facts(company: Json, equity_end: str | None, today: date) -> Json:
         used += [current] if current else []
     else:
         every = (*DEBT_ALL, *DEBT_LONG_TERM, *DEBT_NONCURRENT, *DEBT_CURRENT, *DEBT_OTHER)
-        path, used = ("only old numbers" if newest(company, every, "USD", today) else "nothing"), []
+        path, used = ("only old numbers" if newest(company, every, "USD", since) else "nothing"), []
     flags = []
     if used and all(fact["val"] == 0 for _, fact in used):
         flags.append("reported as zero")
@@ -362,7 +376,7 @@ def debt_facts(company: Json, equity_end: str | None, today: date) -> Json:
         and not NOT_DEBT.search(name)
         and name not in DEBT_KNOWN
         and any(
-            "start" not in fact and is_fresh(fact["end"], today)
+            "start" not in fact and is_fresh(fact["end"], since)
             for fact in rows(company, name, "USD")
         )
     ]
@@ -445,7 +459,7 @@ def split_ratio(before: float, after: float) -> float | None:
     return None
 
 
-def eps_facts(company: Json, today: date) -> Json:
+def eps_facts(company: Json, since: date) -> Json:
     tried = [
         (names, last_twelve_months(found))
         for names in (EPS_DILUTED, EPS_BASIC)
@@ -454,7 +468,7 @@ def eps_facts(company: Json, today: date) -> Json:
     if not tried:
         return {"state": "missing", "names": [], "flags": [], "reason": "no EPS for the company"}
     usable = [pair for pair in tried if "value" in pair[1]]
-    fresh = [pair for pair in usable if is_fresh(str(pair[1]["end"]), today)]
+    fresh = [pair for pair in usable if is_fresh(str(pair[1]["end"]), since)]
     if not fresh:
         if usable:
             return {"state": "old", "names": [], "flags": [], "reason": "old"}
@@ -522,8 +536,8 @@ def eps_facts(company: Json, today: date) -> Json:
     }
 
 
-def measure(company: Json, today: date) -> Json:
-    equity = newest(company, EQUITY, "USD", today)
+def measure(company: Json, since: date) -> Json:
+    equity = newest(company, EQUITY, "USD", since)
     filed = [
         fact["filed"]
         for group in company["facts"].values()
@@ -541,19 +555,19 @@ def measure(company: Json, today: date) -> Json:
     balance = [fact["end"] for name in (*EQUITY, "Assets") for fact in rows(company, name, "USD")]
     income = last_twelve_months(periods(company, "NetIncomeLoss", "USD"))
     return {
-        "shares": shares_facts(company, today),
-        "eps": eps_facts(company, today),
+        "shares": shares_facts(company, since),
+        "eps": eps_facts(company, since),
         "equity": {
-            "state": state(equity, today),
+            "state": state(equity, since),
             "names": [equity[0]] if equity else [],
             "flags": ["negative or zero"] if equity and equity[1]["val"] <= 0 else [],
         },
-        "debt": debt_facts(company, equity[1]["end"] if equity else None, today),
+        "debt": debt_facts(company, equity[1]["end"] if equity else None, since),
         "first_filed": min(filed, default=None),
         "last_filing": last["accn"] if last else None,
         "last_filed": last["filed"] if last else "",
-        "behind": max(balance, default="") < str(today - BEHIND),
-        "has_net_income": "value" in income and is_fresh(str(income["end"]), today),
+        "last_end": max(balance, default=""),
+        "has_net_income": "value" in income and is_fresh(str(income["end"]), since),
         "us_gaap": "us-gaap" in company["facts"],
     }
 
@@ -679,6 +693,8 @@ def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
             continue
         per_share = "PerShare" in name or "PerDilutedShare" in name
         unit = EPS_UNIT if per_share else "shares" if "Shares" in name else "USD"
+        if name == CLASS_RATE:
+            unit = "pure"
         target = classes.setdefault(key, {"facts": {}}) if rest else company
         group = "dei" if name == COVER_SHARES else "us-gaap"
         names = target["facts"].setdefault(group, {})
@@ -694,18 +710,23 @@ def merge(target: Json, more: Json) -> None:
                 units.setdefault(unit, []).extend(found)
 
 
-def class_facts(reports: list[Json], today: date) -> Json:
-    """Share counts, EPS and weights of the classes. A weight is EPS of a class / EPS of another."""
+def class_facts(reports: list[Json], since: date) -> Json:
+    """Share counts, EPS and written conversion rates of the classes of common stock."""
     classes: Json = {}
     symbols: dict[str, str] = {}
     for report in reports:
         symbols |= report["symbols"]
         for key, found in report["classes"].items():
             merge(classes.setdefault(key, {"facts": {}}), found)
-    counts = {}
+    counts, rates = {}, {}
     for key, found in classes.items():
-        cover = newest(found, [COVER_SHARES], "shares", today)
-        if state(cover, today) == "ok" and cover and cover[1]["val"] > 0:
+        if NOT_COMMON.search(key):
+            continue
+        rate = newest(found, [CLASS_RATE], "pure", since)
+        if rate and state(rate, since) == "ok" and rate[1]["val"] > 0:
+            rates[key] = rate[1]["val"]
+        cover = newest(found, [COVER_SHARES], "shares", since)
+        if state(cover, since) == "ok" and cover and cover[1]["val"] > 0:
             counts[key] = cover[1]["val"]
     eps = {}
     for key, found in classes.items():
@@ -714,52 +735,88 @@ def class_facts(reports: list[Json], today: date) -> Json:
             if by_period:
                 eps[key] = by_period
                 break
-    return {"counts": counts, "eps": eps, "symbols": symbols}
+    return {"counts": counts, "eps": eps, "rates": rates, "symbols": symbols}
 
 
-def shares_from_classes(found: Json, symbol: str, average: float | None) -> Json:
-    """What the classes say about one symbol: a safe number, or why a plain sum is not safe."""
+def shares_from_classes(found: Json, symbol: str, average: float | None, words: str) -> Json:
+    """The shares of a company in units of the class of the symbol.
+
+    Only a rate that the company wrote is used. EPS per class is only there to check it.
+    """
     counts, eps = found["counts"], found["eps"]
     own = found["symbols"].get(plain(symbol))
     if not counts:
-        return {"how": "no shares per class"}
+        return {"how": "no shares per class", "solved": False}
     if own not in counts:  # the symbol has no class, or a name that no share count uses
         own = next(iter(counts)) if len(counts) == 1 else None
-    if len(counts) == 1:
-        return {"how": "one class has shares", "own": own}
-    weights = {}
+    by_eps = {}
     common = set.intersection(*(set(eps.get(key, {})) for key in counts))
-    if common:
+    if common and len(counts) > 1:
         period = max(common, key=lambda p: (p[1], days(p)))
         base = eps[own or min(counts)][period][-1]["val"]
-        weights = {k: eps[k][period][-1]["val"] / base for k in counts} if base else {}
-    result: Json = {"how": "several classes", "own": own, "weights": weights}
-    if weights:
-        same = all(abs(weight - 1) <= 0.02 for weight in weights.values())
-        result["how"] += ", the same EPS" if same else ", different EPS"
-        total = float(sum(count * weights[key] for key, count in counts.items()))
+        by_eps = {k: eps[k][period][-1]["val"] / base for k in counts} if base else {}
+    tagged = {**found["rates"], own: 1.0} if own and found["rates"] else {}
+    if len(counts) == 1:
+        how, rates = "one class of common stock", dict.fromkeys(counts, 1.0)
+    elif counts.keys() <= OFFICIAL_RATES.get(symbol, {}).keys():
+        how, rates = "rate read by hand in the report", OFFICIAL_RATES[symbol]
+    elif counts.keys() <= tagged.keys():
+        how, rates = "rate in the XBRL file", tagged
+    elif words == "one for one":
+        how, rates = "one for one in the words of the 10-K", dict.fromkeys(counts, 1.0)
     else:
-        result["how"] += ", no EPS per class"
-        total = float(sum(counts.values()))
-    if average:
-        result["fits"] = not moved(average, total, 1.25)
-    return result
+        return {"how": "no written rate found", "own": own, "by eps": by_eps, "solved": False}
+    total = sum(count * rates[key] for key, count in counts.items())
+    fits = None if average is None else not moved(average, total, 1.25)
+    if fits is False:
+        how += ", but does not fit the average"
+    return {
+        "how": how,
+        "own": own,
+        "by eps": by_eps,
+        "rates": {key: rates[key] for key in counts},
+        "total": total,
+        "solved": fits is not False,
+    }
 
 
 def report_list(body: bytes) -> list[Json]:
     """The 10-K and 10-Q filings of a company, the newest first."""
     recent = json.loads(body)["filings"]["recent"]
     return [
-        {"form": form, "filed": day, "accn": number, "document": document}
-        for form, day, number, document in zip(
+        {"form": form, "filed": day, "end": end, "accn": number, "document": document}
+        for form, day, end, number, document in zip(
             recent["form"],
             recent["filingDate"],
+            recent["reportDate"],
             recent["accessionNumber"],
             recent["primaryDocument"],
             strict=True,
         )
-        if form in ("10-K", "10-Q")
+        if form in ("10-K", "10-Q", "10-KT", "10-QT")
     ]
+
+
+def since_report(filings: list[Json]) -> date | None:
+    """Numbers from this day on belong to the newest report. Its period decides, not today."""
+    ends = [date.fromisoformat(filing["end"]) for filing in filings if filing["end"]]
+    return max(ends) - SAME_PERIOD if ends else None
+
+
+def conversion_words(html: str) -> str:
+    """How a 10-K describes the conversion of a share class. The ratio itself is read by hand."""
+    text = re.sub(r"<[^>]+>|&#\d+;|&nbsp;|\s+", " ", html)
+    text = re.sub(r"\s+", " ", text)
+    about = [
+        sentence
+        for sentence in re.split(r"(?<=[a-z)]\.) ", text)
+        if len(sentence) < 2000
+        and re.search(r"\bconver(t|s)", sentence, re.IGNORECASE)
+        and re.search(r"\bclass [a-z]\b", sentence, re.IGNORECASE)
+    ]
+    if any(ONE_FOR_ONE.search(sentence) for sentence in about):
+        return "one for one"
+    return "other words, read by hand" if about else "not in the 10-K"
 
 
 def same_history(old: Json, new: Json) -> tuple[int, int]:
@@ -778,8 +835,8 @@ def same_history(old: Json, new: Json) -> tuple[int, int]:
 class Files:
     """Reads the reports of the companies with a gap, and counts what that costs."""
 
-    def __init__(self, fetch: Fetch, cache: Path, today: date) -> None:
-        self.cache, self.today = cache, today
+    def __init__(self, fetch: Fetch, cache: Path) -> None:
+        self.cache = cache
         self.requests: Counter[str] = Counter()
         self.bytes: Counter[str] = Counter()
         self.seconds: dict[str, float] = {}
@@ -817,10 +874,21 @@ class Files:
         url = SEC_REPORT.format(cik=cik, filing=number, name=document)
         return self.get("XBRL files", url, f"report-{cik}-{number}.xml", check_xml)
 
+    def conversion(self, cik: int) -> str:
+        years = [f for f in self.filings(cik) if f["form"] == "10-K"]
+        if not years:
+            return "no 10-K"
+        number = years[0]["accn"].replace("-", "")
+        url = SEC_REPORT.format(cik=cik, filing=number, name=years[0]["document"])
+        body = self.get("10-K texts", url, f"text-{cik}-{number}.htm", lambda _: None)
+        return conversion_words(body.decode(errors="replace"))
+
     def needed(self, cik: int, with_year: bool) -> list[Json]:
         """The newest report, and the newest 10-K when the EPS of a year can be missing."""
         filings = self.filings(cik)
-        newest_year = [f for f in filings if f["form"] == "10-K"][:1] if with_year else []
+        newest_year = (
+            [f for f in filings if f["form"] in ("10-K", "10-KT")][:1] if with_year else []
+        )
         return filings[:1] + [f for f in newest_year if f not in filings[:1]]
 
     def download(self, cik: int, with_year: bool) -> str:
@@ -842,13 +910,21 @@ def check_xml(body: bytes) -> None:
         raise ValueError
 
 
-def with_files(files: Files, api: Json, cik: int, old_cik: int | None, with_year: bool) -> Json:
+def with_files(
+    files: Files, api: Json, cik: int, old_cik: int | None, with_year: bool, since: date
+) -> Json:
     """The four values again, from the API and the reports together."""
-    today = files.today
+    merged = json.loads(json.dumps(api))
     filings = files.needed(cik, with_year)
+    joined = None
     if old_cik:
-        seen = {filing["accn"] for filing in filings}
-        filings += [f for f in files.needed(old_cik, True) if f["accn"] not in seen]
+        url = SEC_FACTS.format(cik=old_cik)
+        old = json.loads(files.get("facts of an old CIK", url, f"facts-{old_cik}.json", json.loads))
+        joined = same_history(old, merged)
+        if joined[0] == joined[1] > 0:  # without a common number nothing shows that it is safe
+            merge(merged, old)
+            seen = {filing["accn"] for filing in filings}
+            filings += [f for f in files.needed(old_cik, True) if f["accn"] not in seen]
     reports = []
     for filing in filings:
         try:
@@ -856,24 +932,17 @@ def with_files(files: Files, api: Json, cik: int, old_cik: int | None, with_year
             reports.append(read_report(body, filing["cik"], filing["form"], filing["filed"]))
         except FetchError:  # already in the list of failures
             continue
-    merged = json.loads(json.dumps(api))
-    joined = None
-    if old_cik:
-        url = SEC_FACTS.format(cik=old_cik)
-        old = json.loads(files.get("facts of an old CIK", url, f"facts-{old_cik}.json", json.loads))
-        joined = same_history(old, merged)
-        merge(merged, old)
     for report in reports:
         merge(merged, report["company"])
-    found = measure(merged, today)
-    average = newest(merged, WEIGHTED_SHARES, "shares", today)
-    classes = class_facts(reports, today)
+    found = measure(merged, since)
+    average = newest(merged, WEIGHTED_SHARES, "shares", since)
+    classes = class_facts(reports, since)
     found |= {"classes": classes, "joined": joined, "reports": len(reports)}
-    found["average"] = average[1]["val"] if average and state(average, today) == "ok" else None
+    found["average"] = average[1]["val"] if average and state(average, since) == "ok" else None
     found["eps_classes"] = {}
     for key, by_period in classes["eps"].items():
         ttm = last_twelve_months(by_period)
-        if "value" in ttm and is_fresh(str(ttm["end"]), today):
+        if "value" in ttm and is_fresh(str(ttm["end"]), since):
             found["eps_classes"][key] = ttm["value"]
     return found
 
@@ -884,6 +953,7 @@ def files_result(
     owner: dict[str, str],
     sectors: dict[str, str],
     not_in_api: dict[str, int],
+    conversions: dict[str, str],
     files: Files,
 ) -> Json:
     """Complete before and after reading the reports, by cause, with the symbols still missing."""
@@ -903,22 +973,25 @@ def files_result(
         return "not reported as one number for the company"
 
     how: dict[str, str] = {}
-    weights = {}
+    solved_by_class: set[str] = set()
+    checks = {}
     for symbol, name in owner.items():
         found = after.get(name)
-        if name in before and before[name]["shares"]["state"] == "ok" and name not in not_in_api:
-            continue
-        if not found:
+        if not found or (before[name]["shares"]["state"] == "ok" and name not in not_in_api):
             continue
         if found["shares"]["state"] == "ok":
             how[symbol] = "one number for the company"
             continue
-        result = shares_from_classes(found["classes"], symbol, found["average"])
-        fits = {None: "", True: ", fits the average", False: ", does not fit the average"}
-        how[symbol] = result["how"] + fits[result.get("fits")]
-        if result.get("weights") and "different" in result["how"]:
-            weights[symbol] = " ".join(
-                f"{key}={weight:.4g}" for key, weight in sorted(result["weights"].items())
+        words = conversions.get(name, "")
+        result = shares_from_classes(found["classes"], symbol, found["average"], words)
+        how[symbol] = result["how"]
+        if result["solved"]:
+            solved_by_class.add(symbol)
+        by_eps, rates = result.get("by eps", {}), result.get("rates", {})
+        if any(abs(value - rates.get(key, 0)) > 0.02 for key, value in by_eps.items()):
+            checks[symbol] = " ".join(
+                f"{key}={value:.4g} (written {rates.get(key, 'no')})"
+                for key, value in sorted(by_eps.items())
             )
 
     def good_before(symbol: str, kind: str) -> bool:
@@ -938,14 +1011,14 @@ def files_result(
         if found[kind]["state"] == "ok":
             return True
         if kind == "shares":
-            return bool(found["classes"]["counts"])
+            return symbol in solved_by_class
         if kind == "eps":
             own = found["classes"]["symbols"].get(plain(symbol))
             return own in found["eps_classes"] or len(found["eps_classes"]) == 1
         return False
 
     values: Json = {}
-    for kind in ("shares", "eps", "equity", "debt"):
+    for kind in VALUES:
         gaps = [s for s in sectors if s in owner and not good_before(s, kind)]
         solved = {s for s in gaps if good_after(s, kind)}
         causes = {s: cause(s, kind) for s in gaps}
@@ -975,7 +1048,7 @@ def files_result(
         "companies read": len(after),
         "values": values,
         "shares, how": {text: listing(symbols) for text, symbols in sorted(groups.items())},
-        "weights of classes with different EPS": weights,
+        "EPS of a class / EPS of the listed class, only to check": checks,
         "eps only per class": {text: listing(symbols) for text, symbols in choices.items()},
         "old CIK, equal numbers of the same periods": {
             s: percent(*after[owner[s]]["joined"]) for s in PREDECESSORS if owner.get(s) in after
@@ -1016,8 +1089,10 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
     failed: dict[str, str] = {}
     covers: dict[str, tuple[list[tuple[str, int]], set[str]]] = {}
     not_in_api: dict[str, int] = {}
+    sinces: dict[str, date] = {}
+    by_age: dict[str, Json] = {}  # the same values with the old rule of 200 days
     in_a_row = 0
-    files = Files(fetch, cache, today)
+    files = Files(fetch, cache)
 
     def facts_of(cik: int) -> bytes:
         url = SEC_FACTS.format(cik=cik)
@@ -1029,6 +1104,8 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             facts_of(cik)
         except FetchError as error:
             return str(error)
+        with contextlib.suppress(FetchError):  # reported below
+            files.filings(cik)
         return ""
 
     pool = ThreadPoolExecutor(SEC_THREADS)
@@ -1051,19 +1128,25 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             continue
         in_a_row = 0
         try:
-            found = measure(json.loads(facts_of(cik)), today)
+            data = json.loads(facts_of(cik))
+            try:
+                filings = files.filings(cik)
+                since = since_report(filings)
+                if since is None and name in PREDECESSORS:
+                    since = since_report(files.filings(PREDECESSORS[name]))
+            except FetchError as error:
+                failed[f"{name} (list of filings, so only the age is checked)"] = str(error)
+                filings, since = [], None
+            sinces[name] = since or today - FRESH
+            by_age[name] = measure(data, today - FRESH)
+            found = measure(data, sinces[name])
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             failed[name] = f"unexpected data ({type(error).__name__})"
             continue
         facts[name] = found
-        if found["behind"]:
-            try:
-                newer = [f for f in files.filings(cik) if f["filed"] > found["last_filed"]]
-            except FetchError as error:
-                failed[f"{name} (list of filings)"] = str(error)
-            else:
-                if newer:
-                    not_in_api[name], found["last_filing"] = len(newer), newer[0]["accn"]
+        newer = [f for f in filings if f["filed"] > found["last_filed"]]
+        if newer and found["last_end"] < str(sinces[name]):
+            not_in_api[name], found["last_filing"] = len(newer), newer[0]["accn"]
         if (found["shares"]["state"] != "ok" or len(symbols) > 1) and found["last_filing"]:
             filing = found["last_filing"].replace("-", "")
             url = SEC_COVER.format(cik=cik, filing=filing)
@@ -1078,7 +1161,7 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
         name: found["eps"]["state"] != "ok"
         for name, found in facts.items()
         if name in PREDECESSORS
-        or found["behind"]
+        or name in not_in_api
         or found["debt"]["path"] not in DEBT_WHOLE
         or any(found[kind]["state"] != "ok" for kind in ("shares", "eps", "equity"))
     }
@@ -1096,14 +1179,34 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             failed[f"{name} (reports)"] = problem
         try:
             api, old = json.loads(facts_of(ciks[name])), PREDECESSORS.get(name)
-            after[name] = with_files(files, api, ciks[name], old, year)
+            after[name] = with_files(files, api, ciks[name], old, year, sinces[name])
         except FetchError as error:
             failed[f"{name} (reports)"] = str(error)
         except (KeyError, TypeError, ValueError, AttributeError, ElementTree.ParseError) as error:
             failed[f"{name} (reports)"] = f"unexpected data ({type(error).__name__})"
 
+    conversions: dict[str, str] = {}
+    many = {n: ciks[n] for n, f in after.items() if len(f["classes"]["counts"]) > 1}
+    texts = {name: pool.submit(files.conversion, cik) for name, cik in many.items()}
+    for name, text in texts.items():
+        try:
+            conversions[name] = text.result()
+        except FetchError as error:
+            failed[f"{name} (text of the 10-K)"] = str(error)
+        except SystemExit:
+            pool.shutdown(cancel_futures=True)
+            raise
+
     pool.shutdown()
     owner = {symbol: symbols[0] for symbols in companies.values() for symbol in symbols}
+
+    def complete(measured: dict[str, Json], symbol: str, kind: str) -> bool:
+        found = measured.get(owner[symbol])
+        if found is None:
+            return False
+        if kind == "debt":
+            return found["debt"]["path"] in DEBT_WHOLE
+        return bool(found[kind]["state"] == "ok")
 
     def by_symbol(good: Callable[[Json], bool]) -> list[str]:
         return [s for s in sectors if owner.get(s) in facts and good(facts[owner[s]])]
@@ -1211,20 +1314,27 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             s: f["first_filed"] for s, f in facts.items() if (f["first_filed"] or "") >= recent
         },
         "filed 10-K and 10-Q that the API does not have": not_in_api,
-        "behind, but no newer report is filed": listing(
-            s for s, f in facts.items() if f["behind"] and s not in not_in_api
-        ),
-        "counted as complete, but from an older report": {
-            kind: listing(s for s in not_in_api if facts[s][kind]["state"] == "ok")
-            for kind in ("shares", "eps", "equity")
+        "complete when only the age counts (200 days)": {
+            kind: percent(sum(complete(by_age, s, kind) for s in owner), len(sectors))
+            for kind in VALUES
+        },
+        "young enough, but not of the newest report": {
+            kind: listing(
+                s for s in owner if complete(by_age, s, kind) and not complete(facts, s, kind)
+            )
+            for kind in VALUES
         },
         "without US-GAAP": listing(s for s, f in facts.items() if not f["us_gaap"]),
         "shares": shares,
         "eps 12 months": eps,
         "equity": equity,
         "debt": debt,
+        "conversion of classes, words in the newest 10-K": {
+            words: listing(s for s, found in conversions.items() if found == words)
+            for words in sorted(set(conversions.values()))
+        },
         "with the reports themselves": files_result(
-            facts, after, owner, sectors, not_in_api, files
+            facts, after, owner, sectors, not_in_api, conversions, files
         ),
         "companies with several symbols": {
             " ".join(names): {
