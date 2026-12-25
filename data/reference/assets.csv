@@ -1,0 +1,6 @@
+market,symbol,name_en,name_th,asset_class,currency,calendar,periods_per_year,checked_at
+US,SPY,SPDR S&P 500 ETF Trust,กองทุนดัชนี S&P 500 (SPY),etf,USD,XNYS,252,2026-12-25
+US,TLT,iShares 20+ Year Treasury Bond ETF,กองทุนพันธบัตรสหรัฐ 20 ปีขึ้นไป (TLT),etf,USD,XNYS,252,2026-12-25
+US,GLD,SPDR Gold Shares,กองทุนทองคำ (GLD),etf,USD,XNYS,252,2026-12-25
+US,SLV,iShares Silver Trust,กองทุนเงิน (SLV),etf,USD,XNYS,252,2026-12-25
+CRYPTO,BTC/USD,Bitcoin,บิตคอยน์,crypto,USD,24/7,365,2026-12-25

@@ -8,6 +8,10 @@
 - สิ่งที่แก้: เลือกเฉพาะบางคอลัมน์ แปลงเป็น CSV และปรับตาม[ประกาศของ S&P วันที่ 4 ธันวาคม 2026](https://press.spglobal.com/2026-12-04-Cheniere-Energy-and-Roivant-Sciences-Set-to-Join-S-P-500-Others-to-Join-S-P-MidCap-400-and-S-P-SmallCap-600) ที่มีผล 21 ธันวาคม เพราะตารางใน Wikipedia ฉบับนั้นยังไม่ได้แก้: `LNG` กับ `ROIV` เข้า `ARE` กับ `MOS` ออก
 - มีเฉพาะสมาชิกปัจจุบันและสองตัวที่เพิ่งออก ไม่ใช่ประวัติสมาชิก จึงมี survivorship bias
 
+## assets.csv
+
+กองทุนและเหรียญที่ไม่อยู่ในดัชนีใด ชื่อภาษาไทยและอังกฤษเขียนเอง (`sources` เป็น `manual`) ไม่มีข้อมูลตลาดในไฟล์
+
 ## set50.csv
 
 - ที่มา: รายชื่อบน[หน้า SET50 ของ SET](https://www.set.or.th/en/market/index/set50/overview) วันที่ 22 ธันวาคม 2026
