@@ -100,6 +100,13 @@ CREATE TABLE fundamentals (                 -- ค่าจากงบล้ว
   equity double precision, debt double precision,
   roe double precision, debt_to_equity double precision,
   source text NOT NULL,                     -- sec_edgar, finnhub, synthetic
+  class_shares double precision,            -- หุ้นของคลาสที่ symbol นี้แทน
+  common_equity double precision,           -- equity หักหุ้นบุริมสิทธิ์
+  common_income_ttm double precision,       -- กำไร 12 เดือนของผู้ถือหุ้นสามัญ
+  accession text,                           -- เลขงบที่ใช้ NULL = เดโม หรือยังไม่มีงบ
+  filed_at date,                            -- วันที่ยื่นงบ
+  shares_as_of date,                        -- วันที่ของจำนวนหุ้นบนหน้าปก
+  notes jsonb NOT NULL DEFAULT '{}',        -- เหตุผลที่ว่างและคำเตือนรายค่า
   PRIMARY KEY (instrument_id, as_of, source)
 );
 
@@ -110,7 +117,9 @@ CREATE TABLE valuations_latest (            -- ค่าที่ผสมรา
   pe_ttm double precision, pb double precision, beta double precision,
   dividend_yield double precision,          -- 0.035 = 3.5%
   pays_dividend boolean,                    -- NULL = ไม่ทราบ
-  sources text[] NOT NULL DEFAULT '{}'      -- เช่น {alpaca,sec_edgar}
+  sources text[] NOT NULL DEFAULT '{}',     -- เช่น {alpaca,sec_edgar}
+  class_market_cap double precision,        -- class_shares × ราคา ใช้กับช่อง heatmap
+  notes jsonb NOT NULL DEFAULT '{}'         -- เหตุผลและคำเตือนที่ตามมาจากงบ
 );
 
 CREATE TABLE corporate_events (
