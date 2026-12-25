@@ -35,7 +35,9 @@ REFERENCE = ROOT / "data/reference/sp500.csv"
 
 SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_FACTS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+SEC_FILINGS = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 SEC_COVER = "https://www.sec.gov/Archives/edgar/data/{cik}/{filing}/R1.htm"
+SEC_REPORT = "https://www.sec.gov/Archives/edgar/data/{cik}/{filing}/{name}"
 SEC_HOSTS = ("https://www.sec.gov/", "https://data.sec.gov/")
 SEC_CACHE = ROOT / "data/raw/sec_spike"
 SEC_SECONDS_BETWEEN = 0.2  # 5 requests per second for all threads together, the SEC allows 10
@@ -62,12 +64,12 @@ WEIGHTED_SHARES = (
     "WeightedAverageNumberOfSharesOutstandingBasic",
 )
 EPS_UNIT = "USD/shares"
-EPS = (
+EPS_DILUTED = (
     "EarningsPerShareDiluted",
     "EarningsPerShareBasicAndDiluted",
     "IncomeLossFromContinuingOperationsPerDilutedShare",
-    "EarningsPerShareBasic",
 )
+EPS_BASIC = ("EarningsPerShareBasic",)
 EQUITY = (
     "StockholdersEquity",
     "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
@@ -107,6 +109,19 @@ DEBT_WHOLE = (
     "long-term debt with its current part",
     "noncurrent and current part",
 )
+JOIN_USD = ("NetIncomeLoss", "StockholdersEquity", "Assets")
+FILE_NAMES = {
+    *DEBT_KNOWN,
+    *JOIN_USD,
+    *EQUITY,
+    *EPS_DILUTED,
+    *EPS_BASIC,
+    *WEIGHTED_SHARES,
+    *BALANCE_SHARES,
+    COVER_SHARES,
+    "TradingSymbol",
+}
+PREDECESSORS = {"SYY": 96021, "XOM": 34088}  # new holding companies, checked by hand on EDGAR
 DEBT_LIKE = re.compile(r"Debt|Borrowing|Notes|LoansPayable|CommercialPaper|LineOfCredit")
 NOT_DEBT = re.compile(
     r"Securities|Receivable|FairValue|FaceAmount|Unamortized|Issuance|Maturit|Capacity|Interest"
@@ -120,8 +135,11 @@ COUNT_ONLY = {  # normal for most companies, so the symbols say nothing
     "another date than equity",
     "short-term borrowing is a separate number",
     "more than 5% from net income / shares",
+    "short-term borrowing is 10% of long-term debt or more",
 }
+SPLIT_RATIOS = (1.5, *range(2, 51))
 SPLIT = 1.4  # the share count of the same period changed this many times: a split, not a buyback
+BEHIND = timedelta(days=130)  # by then a newer quarter is filed, but a 10-K can take 150 days
 FRESH = timedelta(days=200)  # a quarter, plus the time to file it
 
 Json = dict[str, Any]
@@ -236,13 +254,16 @@ def is_fresh(end: str, today: date) -> bool:
 
 
 def newest(company: Json, names: Iterable[str], unit: str, today: date) -> tuple[str, Json] | None:
-    """The first name with a fresh number, or the least old one. The last filing wins."""
+    """The first name with a fresh number, or the least old one.
+
+    Of the numbers with the last end, the last filing and then the shortest period wins.
+    """
     best = None
     for name in names:
         found = rows(company, name, unit)
         if not found:
             continue
-        fact = max(found, key=lambda fact: (fact["end"], fact["filed"]))
+        fact = max(found, key=lambda fact: (fact["end"], fact["filed"], fact.get("start", "")))
         if is_fresh(fact["end"], today):
             return name, fact
         if best is None or fact["end"] > best[1]["end"]:
@@ -281,7 +302,10 @@ def shares_facts(company: Json, today: date) -> Json:
         and state(average, today) == "ok"
         and moved(average[1]["val"], found[1]["val"], 1.25)
     ):
-        result["flags"].append("far from the weighted average of the income statement")
+        wrong = moved(average[1]["val"], found[1]["val"], 500)
+        result["flags"].append(
+            "weighted average has a wrong scale" if wrong else "far from the weighted average"
+        )
     by_end = {fact["end"]: fact["val"] for fact in rows(company, COVER_SHARES, "shares")}
     ends = sorted(by_end)[-2:]
     if len(ends) == 2 and moved(by_end[ends[0]], by_end[ends[1]], 1.25):
@@ -318,8 +342,11 @@ def debt_facts(company: Json, equity_end: str | None, today: date) -> Json:
         flags.append("reported as zero")
     if used and any(fact["end"] != equity_end for _, fact in used):
         flags.append("another date than equity")
-    if path.startswith(("long-term", "noncurrent")) and fresh(DEBT_SHORT):
+    if path.startswith(("long-term", "noncurrent")) and (short := fresh(DEBT_SHORT)):
         flags.append("short-term borrowing is a separate number")
+        long = sum(fact["val"] for _, fact in used)
+        if short[1]["val"] >= 0.1 * long:
+            flags.append("short-term borrowing is 10% of long-term debt or more")
     if (
         long_term
         and noncurrent
@@ -344,7 +371,8 @@ def debt_facts(company: Json, equity_end: str | None, today: date) -> Json:
 
 
 # A period is (start, end). Its facts are in the order of filing: the last one is in force.
-Periods = dict[tuple[date, date], list[Json]]
+Period = tuple[date, date]
+Periods = dict[Period, list[Json]]
 
 
 def periods(company: Json, name: str, unit: str) -> Periods:
@@ -356,7 +384,7 @@ def periods(company: Json, name: str, unit: str) -> Periods:
     return result
 
 
-def days(period: tuple[date, date]) -> int:
+def days(period: Period) -> int:
     return (period[1] - period[0]).days
 
 
@@ -393,20 +421,48 @@ def last_twelve_months(found: Periods) -> Json:
     return {"end": end, "used": [year, to_date, prior], "value": value, "method": "10-K and 10-Q"}
 
 
+def eps_periods(company: Json, names: Iterable[str]) -> tuple[Periods, dict[Period, str]]:
+    """The periods of all names. A period that has several names takes the first one.
+
+    Some companies use one name in the 10-K and another in the 10-Q.
+    """
+    found: Periods = {}
+    name_of: dict[Period, str] = {}
+    for name in names:
+        for period, facts in periods(company, name, EPS_UNIT).items():
+            if period not in found:
+                found[period], name_of[period] = facts, name
+    return found, name_of
+
+
+def split_ratio(before: float, after: float) -> float | None:
+    """A usual ratio such as 4 or 1/3, or None when the change is something else."""
+    change = after / before
+    for ratio in SPLIT_RATIOS:
+        for exact in (ratio, 1 / ratio):
+            if abs(change / exact - 1) <= 0.01:
+                return exact
+    return None
+
+
 def eps_facts(company: Json, today: date) -> Json:
-    tried = [(name, last_twelve_months(periods(company, name, EPS_UNIT))) for name in EPS]
-    tried = [pair for pair in tried if periods(company, pair[0], EPS_UNIT)]
+    tried = [
+        (names, last_twelve_months(found))
+        for names in (EPS_DILUTED, EPS_BASIC)
+        if (found := eps_periods(company, names)[0])
+    ]
     if not tried:
         return {"state": "missing", "names": [], "flags": [], "reason": "no EPS for the company"}
     usable = [pair for pair in tried if "value" in pair[1]]
     fresh = [pair for pair in usable if is_fresh(str(pair[1]["end"]), today)]
     if not fresh:
-        name, best = (usable or tried)[0]
         if usable:
-            return {"state": "old", "names": [name], "flags": [], "reason": "old"}
-        return {"state": "missing", "names": [name], "flags": [], "reason": best["reason"]}
-    name, ttm = fresh[0]
-    found, flags = periods(company, name, EPS_UNIT), []
+            return {"state": "old", "names": [], "flags": [], "reason": "old"}
+        return {"state": "missing", "names": [], "flags": [], "reason": tried[0][1]["reason"]}
+    names, ttm = fresh[0]
+    found, name_of = eps_periods(company, names)
+    used_names = sorted({name_of[period] for period in ttm["used"]})
+    flags = ["different names in one sum"] if len(used_names) > 1 else []
     year = ttm["used"][0]
     if any(near(p[1], year[1]) and 80 <= days(p) <= 100 for p in found):
         flags.append("Q4 is reported")
@@ -420,8 +476,6 @@ def eps_facts(company: Json, today: date) -> Json:
         flags.append("fiscal year does not end in December")
     if any(p[1] == ttm["end"] and p != ttm["used"][1] for p in found if len(ttm["used"]) > 1):
         flags.append("quarter and year to date end on the same day")
-    if ttm["value"] < 0:
-        flags.append("loss")
     shares = next((s for n in WEIGHTED_SHARES if (s := periods(company, n, "shares"))), {})
     split = [
         p
@@ -433,9 +487,19 @@ def eps_facts(company: Json, today: date) -> Json:
     if len(ttm["used"]) == 3:
         year, _, prior = ttm["used"]
         # Last year's months are on the new basis, the full year is still on the old one.
-        if prior in split and year in shares:
-            if_mixed = moved(shares[year][-1]["val"], shares[prior][-1]["val"], SPLIT)
-            flags += ["EPS before and after a split are mixed"] if if_mixed else []
+        if (
+            prior in split
+            and year in shares
+            and moved(shares[year][-1]["val"], shares[prior][-1]["val"], SPLIT)
+        ):
+            ratio = split_ratio(shares[prior][0]["val"], shares[prior][-1]["val"])
+            if ratio is None:
+                reason = "EPS before and after a split, ratio not clear"
+                return {"state": "missing", "names": [], "flags": [], "reason": reason}
+            flags.append("the year is moved to the basis after a split")
+            ttm["value"] += found[year][-1]["val"] * (1 / ratio - 1)
+    if ttm["value"] < 0:
+        flags.append("loss")
     if any(found[p][-1]["val"] != found[p][0]["val"] for p in ttm["used"] if p not in split):
         flags.append("EPS of a used period was restated")
     if any(fact["form"].endswith("/A") for p in ttm["used"] for fact in found[p]):
@@ -449,7 +513,13 @@ def eps_facts(company: Json, today: date) -> Json:
             flags += [f"more than {x}% from net income / shares" for x in (5, 25) if gap > x / 100]
     else:
         flags.append("net income / shares could not be compared")
-    return {"state": "ok", "names": [name], "flags": flags, "method": ttm["method"]}
+    return {
+        "state": "ok",
+        "names": used_names,
+        "flags": flags,
+        "method": ttm["method"],
+        "value": ttm["value"],
+    }
 
 
 def measure(company: Json, today: date) -> Json:
@@ -468,6 +538,8 @@ def measure(company: Json, today: date) -> Json:
         for fact in rows(company, name, unit)
     ]
     last = max(reports, key=lambda fact: fact["filed"], default=None)
+    balance = [fact["end"] for name in (*EQUITY, "Assets") for fact in rows(company, name, "USD")]
+    income = last_twelve_months(periods(company, "NetIncomeLoss", "USD"))
     return {
         "shares": shares_facts(company, today),
         "eps": eps_facts(company, today),
@@ -479,6 +551,9 @@ def measure(company: Json, today: date) -> Json:
         "debt": debt_facts(company, equity[1]["end"] if equity else None, today),
         "first_filed": min(filed, default=None),
         "last_filing": last["accn"] if last else None,
+        "last_filed": last["filed"] if last else "",
+        "behind": max(balance, default="") < str(today - BEHIND),
+        "has_net_income": "value" in income and is_fresh(str(income["end"]), today),
         "us_gaap": "us-gaap" in company["facts"],
     }
 
@@ -492,8 +567,8 @@ def check_page(body: bytes) -> None:
         raise ValueError
 
 
-def cover_classes(html: str) -> list[tuple[str, int]]:
-    """(symbol or "", how many share counts) for every share class on the cover page of a filing."""
+def cover_classes(html: str) -> tuple[list[tuple[str, int]], set[str]]:
+    """(symbol or "", how many share counts) of every share class, and all symbols of the page."""
     table = html.split("</table>")[0]
     sections: list[Json] = [{"symbols": [], "counts": 0}]
     for kind, row in re.findall(r'<tr class="(\w+)">(.*?)</tr>', table, re.DOTALL):
@@ -502,15 +577,18 @@ def cover_classes(html: str) -> list[tuple[str, int]]:
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL)
         texts = [re.sub(r"<[^>]+>|&#160;|&nbsp;|\s+", " ", cell).strip() for cell in cells]
         filled = [text for text in texts[1:] if text]
-        if texts and texts[0] == "Trading Symbol":
+        if texts and texts[0].lower().startswith("trading symbol"):
             sections[-1]["symbols"] += filled
-        elif texts and texts[0] == "Entity Common Stock, Shares Outstanding":
+        elif texts and re.match(r"(Entity )?Common.*Shares.*Outstanding", texts[0]):
             sections[-1]["counts"] += len(filled)
-    return [
+    classes = [
         (plain(section["symbols"][0]) if section["symbols"] else "", section["counts"])
         for section in sections
         if section["counts"]
     ]
+    if sections[0]["counts"]:  # without a class or a registrant: the number of the company itself
+        classes = classes[:1]
+    return classes, {plain(symbol) for section in sections for symbol in section["symbols"]}
 
 
 def percent(part: int, whole: int) -> str:
@@ -534,6 +612,379 @@ def flagged(facts: dict[str, Json], kind: str) -> dict[str, str]:
     return {
         flag: str(len(symbols)) if flag in COUNT_ONLY else listing(symbols)
         for flag, symbols in sorted(by_flag.items())
+    }
+
+
+# The XBRL file of a report has what companyfacts leaves out: numbers per share class, and reports
+# that the API does not have. A joint report has numbers of several registrants: only those of the
+# company itself count, never those of a subsidiary.
+
+CLASS_AXIS, ENTITY_AXIS = "StatementClassOfStockAxis", "LegalEntityAxis"
+
+
+def local(name: str) -> str:
+    """The name without its namespace: {uri}Name or prefix:Name."""
+    return re.split(r"[}:]", name)[-1]
+
+
+def class_key(member: str) -> str:
+    """BRK has CommonClassBMember for shares and EquivalentClassBMember for EPS: both are B."""
+    found = re.search(r"Class([A-Z]\d?)(?:[A-Z][a-z].*)?Member$", member)
+    return found[1] if found else member.removesuffix("Member")
+
+
+def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
+    """The facts of one report: of the whole company as in companyfacts, and per share class."""
+    root = ElementTree.fromstring(xml)  # noqa: S314
+    contexts: dict[str, tuple[Json, dict[str, str]]] = {}
+    for context in root.iter("{http://www.xbrl.org/2003/instance}context"):
+        day = {local(e.tag): (e.text or "").strip() for e in context.findall(".//{*}period/*")}
+        dates = {"end": day.get("instant") or day.get("endDate", "")}
+        if "startDate" in day:
+            dates["start"] = day["startDate"]
+        members = {
+            local(e.attrib["dimension"]): local((e.text or "").strip())
+            for e in context.findall(".//{*}explicitMember")
+        }
+        members |= {local(e.attrib["dimension"]): "typed" for e in context.iter("{*}typedMember")}
+        contexts[context.attrib["id"]] = dates, members
+    own = {
+        contexts[e.attrib["contextRef"]][1].get(ENTITY_AXIS)
+        for e in root.iterfind("{*}EntityCentralIndexKey")
+        if (e.text or "").strip().isdigit() and int(e.text or 0) == cik
+    }
+    if not own:
+        raise FetchError("the report belongs to another company")
+    company: Json = {"facts": {"us-gaap": {}, "dei": {}}}
+    classes: Json = {}
+    symbols: dict[str, str] = {}
+    for e in root:
+        name = local(e.tag)
+        if name not in FILE_NAMES or e.attrib.get("contextRef") not in contexts:
+            continue
+        dates, members = contexts[e.attrib["contextRef"]]
+        if members.get(ENTITY_AXIS) not in own | {None}:
+            continue
+        rest = {axis: member for axis, member in members.items() if axis != ENTITY_AXIS}
+        if set(rest) - {CLASS_AXIS}:
+            continue
+        key = class_key(rest[CLASS_AXIS]) if rest else ""
+        text = (e.text or "").strip()
+        if name == "TradingSymbol":
+            symbols[plain(text)] = key
+            continue
+        try:
+            fact = {**dates, "val": float(text), "form": form, "filed": filed, "accn": ""}
+        except ValueError:  # an empty number
+            continue
+        per_share = "PerShare" in name or "PerDilutedShare" in name
+        unit = EPS_UNIT if per_share else "shares" if "Shares" in name else "USD"
+        target = classes.setdefault(key, {"facts": {}}) if rest else company
+        group = "dei" if name == COVER_SHARES else "us-gaap"
+        names = target["facts"].setdefault(group, {})
+        names.setdefault(name, {"units": {unit: []}})["units"][unit].append(fact)
+    return {"company": company, "classes": classes, "symbols": symbols}
+
+
+def merge(target: Json, more: Json) -> None:
+    for group, names in more["facts"].items():
+        for name, concept in names.items():
+            units = target["facts"].setdefault(group, {}).setdefault(name, {"units": {}})["units"]
+            for unit, found in concept["units"].items():
+                units.setdefault(unit, []).extend(found)
+
+
+def class_facts(reports: list[Json], today: date) -> Json:
+    """Share counts, EPS and weights of the classes. A weight is EPS of a class / EPS of another."""
+    classes: Json = {}
+    symbols: dict[str, str] = {}
+    for report in reports:
+        symbols |= report["symbols"]
+        for key, found in report["classes"].items():
+            merge(classes.setdefault(key, {"facts": {}}), found)
+    counts = {}
+    for key, found in classes.items():
+        cover = newest(found, [COVER_SHARES], "shares", today)
+        if state(cover, today) == "ok" and cover and cover[1]["val"] > 0:
+            counts[key] = cover[1]["val"]
+    eps = {}
+    for key, found in classes.items():
+        for names in (EPS_DILUTED, EPS_BASIC):
+            by_period = eps_periods(found, names)[0]
+            if by_period:
+                eps[key] = by_period
+                break
+    return {"counts": counts, "eps": eps, "symbols": symbols}
+
+
+def shares_from_classes(found: Json, symbol: str, average: float | None) -> Json:
+    """What the classes say about one symbol: a safe number, or why a plain sum is not safe."""
+    counts, eps = found["counts"], found["eps"]
+    own = found["symbols"].get(plain(symbol))
+    if not counts:
+        return {"how": "no shares per class"}
+    if own not in counts:  # the symbol has no class, or a name that no share count uses
+        own = next(iter(counts)) if len(counts) == 1 else None
+    if len(counts) == 1:
+        return {"how": "one class has shares", "own": own}
+    weights = {}
+    common = set.intersection(*(set(eps.get(key, {})) for key in counts))
+    if common:
+        period = max(common, key=lambda p: (p[1], days(p)))
+        base = eps[own or min(counts)][period][-1]["val"]
+        weights = {k: eps[k][period][-1]["val"] / base for k in counts} if base else {}
+    result: Json = {"how": "several classes", "own": own, "weights": weights}
+    if weights:
+        same = all(abs(weight - 1) <= 0.02 for weight in weights.values())
+        result["how"] += ", the same EPS" if same else ", different EPS"
+        total = float(sum(count * weights[key] for key, count in counts.items()))
+    else:
+        result["how"] += ", no EPS per class"
+        total = float(sum(counts.values()))
+    if average:
+        result["fits"] = not moved(average, total, 1.25)
+    return result
+
+
+def report_list(body: bytes) -> list[Json]:
+    """The 10-K and 10-Q filings of a company, the newest first."""
+    recent = json.loads(body)["filings"]["recent"]
+    return [
+        {"form": form, "filed": day, "accn": number, "document": document}
+        for form, day, number, document in zip(
+            recent["form"],
+            recent["filingDate"],
+            recent["accessionNumber"],
+            recent["primaryDocument"],
+            strict=True,
+        )
+        if form in ("10-K", "10-Q")
+    ]
+
+
+def same_history(old: Json, new: Json) -> tuple[int, int]:
+    """(equal, all) numbers of periods that both CIKs report. A safe join needs them all equal."""
+    equal = total = 0
+    for names, unit in ((JOIN_USD, "USD"), (EPS_DILUTED, EPS_UNIT)):
+        for name in names:
+            before = {(f.get("start"), f["end"]): f["val"] for f in rows(old, name, unit)}
+            after = {(f.get("start"), f["end"]): f["val"] for f in rows(new, name, unit)}
+            both = before.keys() & after.keys()
+            total += len(both)
+            equal += sum(before[key] == after[key] for key in both)
+    return equal, total
+
+
+class Files:
+    """Reads the reports of the companies with a gap, and counts what that costs."""
+
+    def __init__(self, fetch: Fetch, cache: Path, today: date) -> None:
+        self.cache, self.today = cache, today
+        self.requests: Counter[str] = Counter()
+        self.bytes: Counter[str] = Counter()
+        self.seconds: dict[str, float] = {}
+        self.lock = threading.Lock()
+        self.fetch = fetch
+        self.failed: dict[str, str] = {}  # not asked again in this run
+
+    def get(self, kind: str, url: str, name: str, check: Callable[[bytes], object]) -> bytes:
+        def counted(address: str) -> bytes:
+            if address in self.failed:
+                raise FetchError(self.failed[address])
+            start = time.monotonic()
+            try:
+                body = self.fetch(address)
+            except FetchError as error:
+                self.failed[address] = str(error)
+                raise
+            with self.lock:
+                self.requests[kind] += 1
+                self.bytes[kind] += len(body)
+                self.seconds[kind] = self.seconds.get(kind, 0) + time.monotonic() - start
+            return body
+
+        return cached(counted, url, self.cache / f"{name}.gz", check)
+
+    def filings(self, cik: int) -> list[Json]:
+        url = SEC_FILINGS.format(cik=cik)
+        body = self.get("lists of filings", url, f"filings-{cik}.json", json.loads)
+        return [{**filing, "cik": cik} for filing in report_list(body)]
+
+    def report(self, filing: Json) -> bytes:
+        cik = filing["cik"]
+        number = filing["accn"].replace("-", "")
+        document = re.sub(r"\.html?$", "_htm.xml", filing["document"])
+        url = SEC_REPORT.format(cik=cik, filing=number, name=document)
+        return self.get("XBRL files", url, f"report-{cik}-{number}.xml", check_xml)
+
+    def needed(self, cik: int, with_year: bool) -> list[Json]:
+        """The newest report, and the newest 10-K when the EPS of a year can be missing."""
+        filings = self.filings(cik)
+        newest_year = [f for f in filings if f["form"] == "10-K"][:1] if with_year else []
+        return filings[:1] + [f for f in newest_year if f not in filings[:1]]
+
+    def download(self, cik: int, with_year: bool) -> str:
+        problem = ""
+        try:
+            wanted = self.needed(cik, with_year)
+        except FetchError as error:
+            return str(error)
+        for filing in wanted:
+            try:
+                self.report(filing)
+            except FetchError as error:
+                problem = str(error)
+        return problem
+
+
+def check_xml(body: bytes) -> None:
+    if b"contextRef" not in body:
+        raise ValueError
+
+
+def with_files(files: Files, api: Json, cik: int, old_cik: int | None, with_year: bool) -> Json:
+    """The four values again, from the API and the reports together."""
+    today = files.today
+    filings = files.needed(cik, with_year)
+    if old_cik:
+        seen = {filing["accn"] for filing in filings}
+        filings += [f for f in files.needed(old_cik, True) if f["accn"] not in seen]
+    reports = []
+    for filing in filings:
+        try:
+            body = files.report(filing)
+            reports.append(read_report(body, filing["cik"], filing["form"], filing["filed"]))
+        except FetchError:  # already in the list of failures
+            continue
+    merged = json.loads(json.dumps(api))
+    joined = None
+    if old_cik:
+        url = SEC_FACTS.format(cik=old_cik)
+        old = json.loads(files.get("facts of an old CIK", url, f"facts-{old_cik}.json", json.loads))
+        joined = same_history(old, merged)
+        merge(merged, old)
+    for report in reports:
+        merge(merged, report["company"])
+    found = measure(merged, today)
+    average = newest(merged, WEIGHTED_SHARES, "shares", today)
+    classes = class_facts(reports, today)
+    found |= {"classes": classes, "joined": joined, "reports": len(reports)}
+    found["average"] = average[1]["val"] if average and state(average, today) == "ok" else None
+    found["eps_classes"] = {}
+    for key, by_period in classes["eps"].items():
+        ttm = last_twelve_months(by_period)
+        if "value" in ttm and is_fresh(str(ttm["end"]), today):
+            found["eps_classes"][key] = ttm["value"]
+    return found
+
+
+def files_result(
+    before: dict[str, Json],
+    after: dict[str, Json],
+    owner: dict[str, str],
+    sectors: dict[str, str],
+    not_in_api: dict[str, int],
+    files: Files,
+) -> Json:
+    """Complete before and after reading the reports, by cause, with the symbols still missing."""
+
+    def cause(symbol: str, kind: str) -> str:
+        name = owner[symbol]
+        found = after.get(name)
+        if symbol in PREDECESSORS:
+            return "history is under an old CIK"
+        if name in not_in_api:
+            return "report is not in the API"
+        per_class = found and (
+            found["classes"]["counts"] if kind == "shares" else found["classes"]["eps"]
+        )
+        if kind in ("shares", "eps") and per_class:
+            return "only per share class"
+        return "not reported as one number for the company"
+
+    how: dict[str, str] = {}
+    weights = {}
+    for symbol, name in owner.items():
+        found = after.get(name)
+        if name in before and before[name]["shares"]["state"] == "ok" and name not in not_in_api:
+            continue
+        if not found:
+            continue
+        if found["shares"]["state"] == "ok":
+            how[symbol] = "one number for the company"
+            continue
+        result = shares_from_classes(found["classes"], symbol, found["average"])
+        fits = {None: "", True: ", fits the average", False: ", does not fit the average"}
+        how[symbol] = result["how"] + fits[result.get("fits")]
+        if result.get("weights") and "different" in result["how"]:
+            weights[symbol] = " ".join(
+                f"{key}={weight:.4g}" for key, weight in sorted(result["weights"].items())
+            )
+
+    def good_before(symbol: str, kind: str) -> bool:
+        found = before.get(owner.get(symbol, ""))
+        if not found:
+            return False
+        if kind == "debt":
+            return found["debt"]["path"] in DEBT_WHOLE
+        return bool(found[kind]["state"] == "ok")
+
+    def good_after(symbol: str, kind: str) -> bool:
+        found = after.get(owner.get(symbol, ""))
+        if not found:
+            return good_before(symbol, kind)
+        if kind == "debt":
+            return found["debt"]["path"] in DEBT_WHOLE
+        if found[kind]["state"] == "ok":
+            return True
+        if kind == "shares":
+            return bool(found["classes"]["counts"])
+        if kind == "eps":
+            own = found["classes"]["symbols"].get(plain(symbol))
+            return own in found["eps_classes"] or len(found["eps_classes"]) == 1
+        return False
+
+    values: Json = {}
+    for kind in ("shares", "eps", "equity", "debt"):
+        gaps = [s for s in sectors if s in owner and not good_before(s, kind)]
+        solved = {s for s in gaps if good_after(s, kind)}
+        causes = {s: cause(s, kind) for s in gaps}
+        values[kind] = {
+            "before": percent(sum(good_before(s, kind) for s in sectors), len(sectors)),
+            "after": percent(sum(good_after(s, kind) for s in sectors), len(sectors)),
+            "by cause": {
+                name: f"{sum(causes[s] == name for s in solved)} of {count} solved"
+                for name, count in tally(causes.values()).items()
+            },
+            "still missing": {
+                name: listing(s for s in gaps if causes[s] == name and s not in solved)
+                for name in sorted({causes[s] for s in gaps if s not in solved})
+            },
+        }
+    groups: dict[str, list[str]] = {}
+    for symbol, text in how.items():
+        groups.setdefault(text, []).append(symbol)
+    choices: dict[str, list[str]] = {}
+    for symbol, name in owner.items():
+        found = after.get(name)
+        if found and found["eps"]["state"] != "ok" and found["eps_classes"]:
+            own = found["classes"]["symbols"].get(plain(symbol))
+            tied = own in found["eps_classes"]
+            choices.setdefault("tied to a class" if tied else "class not tied", []).append(symbol)
+    return {
+        "companies read": len(after),
+        "values": values,
+        "shares, how": {text: listing(symbols) for text, symbols in sorted(groups.items())},
+        "weights of classes with different EPS": weights,
+        "eps only per class": {text: listing(symbols) for text, symbols in choices.items()},
+        "old CIK, equal numbers of the same periods": {
+            s: percent(*after[owner[s]]["joined"]) for s in PREDECESSORS if owner.get(s) in after
+        },
+        "cost in this run": {
+            kind: f"{count} requests, {files.bytes[kind] / 1e6:.0f} MB, "
+            f"{files.seconds[kind] / count:.1f} s each"
+            for kind, count in files.requests.items()
+        },
     }
 
 
@@ -563,8 +1014,10 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
         companies.setdefault(cik, []).append(symbol)
     facts: dict[str, Json] = {}  # by the first symbol of the company
     failed: dict[str, str] = {}
-    covers: dict[str, list[tuple[str, int]]] = {}
+    covers: dict[str, tuple[list[tuple[str, int]], set[str]]] = {}
+    not_in_api: dict[str, int] = {}
     in_a_row = 0
+    files = Files(fetch, cache, today)
 
     def facts_of(cik: int) -> bytes:
         url = SEC_FACTS.format(cik=cik)
@@ -603,6 +1056,14 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             failed[name] = f"unexpected data ({type(error).__name__})"
             continue
         facts[name] = found
+        if found["behind"]:
+            try:
+                newer = [f for f in files.filings(cik) if f["filed"] > found["last_filed"]]
+            except FetchError as error:
+                failed[f"{name} (list of filings)"] = str(error)
+            else:
+                if newer:
+                    not_in_api[name], found["last_filing"] = len(newer), newer[0]["accn"]
         if (found["shares"]["state"] != "ok" or len(symbols) > 1) and found["last_filing"]:
             filing = found["last_filing"].replace("-", "")
             url = SEC_COVER.format(cik=cik, filing=filing)
@@ -611,6 +1072,35 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
                 covers[name] = cover_classes(page.decode(errors="replace"))
             except FetchError as error:
                 failed[f"{name} (cover page)"] = str(error)
+
+    # The reports themselves, for the companies where one of the four values has a gap.
+    gap = {
+        name: found["eps"]["state"] != "ok"
+        for name, found in facts.items()
+        if name in PREDECESSORS
+        or found["behind"]
+        or found["debt"]["path"] not in DEBT_WHOLE
+        or any(found[kind]["state"] != "ok" for kind in ("shares", "eps", "equity"))
+    }
+    waiting = {name: pool.submit(files.download, ciks[name], year) for name, year in gap.items()}
+    after: dict[str, Json] = {}
+    for number, (name, year) in enumerate(gap.items(), start=1):
+        if number % 25 == 0:
+            print(f"  {number}/{len(gap)} companies with a gap", file=sys.stderr)
+        try:
+            problem = waiting[name].result()
+        except SystemExit:
+            pool.shutdown(cancel_futures=True)
+            raise
+        if problem:
+            failed[f"{name} (reports)"] = problem
+        try:
+            api, old = json.loads(facts_of(ciks[name])), PREDECESSORS.get(name)
+            after[name] = with_files(files, api, ciks[name], old, year)
+        except FetchError as error:
+            failed[f"{name} (reports)"] = str(error)
+        except (KeyError, TypeError, ValueError, AttributeError, ElementTree.ParseError) as error:
+            failed[f"{name} (reports)"] = f"unexpected data ({type(error).__name__})"
 
     pool.shutdown()
     owner = {symbol: symbols[0] for symbols in companies.values() for symbol in symbols}
@@ -635,10 +1125,16 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
             "warnings": flagged(facts, kind),
         }
 
-    def on_cover(symbol: str) -> bool:
-        classes = covers.get(owner.get(symbol, ""), [])
-        single = len(classes) == 1 and len(companies[ciks[symbol]]) == 1
-        return single or (plain(symbol), 1) in classes
+    def on_cover(symbol: str) -> str:
+        """How the cover page of the newest report gives the shares of a symbol."""
+        classes, symbols = covers.get(owner.get(symbol, ""), ([], set()))
+        if (plain(symbol), 1) in classes:
+            return "the class of this symbol"
+        if len(companies[ciks[symbol]]) > 1 or plain(symbol) not in symbols:
+            return "no"
+        if [name for name, _ in classes].count("") == len(classes) == 1:
+            return "one number for the company"
+        return "several classes, not tied to the symbol" if classes else "no"
 
     shares, eps, equity = value("shares"), value("eps"), value("equity")
     gaps = by_symbol(lambda f: f["shares"]["state"] != "ok")
@@ -651,10 +1147,21 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
     shares["gaps without another name"] = listing(
         s for s in gaps if not facts[owner[s]]["shares"]["instead"]
     )
-    shares["gaps with this symbol on the cover page"] = percent(
-        sum(on_cover(s) for s in gaps), len(gaps)
+    shares["gaps on the cover page of the newest report"] = tally(on_cover(s) for s in gaps)
+    shares["gaps with several classes"] = listing(
+        s for s in gaps if on_cover(s).startswith("several")
     )
-    shares["gaps not solved by the cover page"] = listing(s for s in gaps if not on_cover(s))
+    shares["gaps not on the cover page"] = listing(s for s in gaps if on_cover(s) == "no")
+    tied = [s for s in gaps if on_cover(s) != "no" and not on_cover(s).startswith("several")]
+    good = by_symbol(lambda f: f["shares"]["state"] == "ok")
+    shares["complete with the cover page, one class"] = percent(len(good + tied), len(sectors))
+    shares["complete with the cover page, sum of classes too"] = percent(
+        len(good) + sum(on_cover(s) != "no" for s in gaps), len(sectors)
+    )
+    eps_gaps = by_symbol(lambda f: f["eps"]["state"] != "ok")
+    eps["gaps with net income of 12 months"] = listing(
+        s for s in eps_gaps if facts[owner[s]]["has_net_income"]
+    )
     eps["method"] = tally(f["eps"]["method"] for f in facts.values() if "method" in f["eps"])
     eps["why not"] = tally(f["eps"]["reason"] for f in facts.values() if "reason" in f["eps"])
 
@@ -703,26 +1210,34 @@ def sec(fetch: Fetch, today: date, cache: Path) -> Json:
         "first filing in the last two years": {
             s: f["first_filed"] for s, f in facts.items() if (f["first_filed"] or "") >= recent
         },
+        "filed 10-K and 10-Q that the API does not have": not_in_api,
+        "behind, but no newer report is filed": listing(
+            s for s, f in facts.items() if f["behind"] and s not in not_in_api
+        ),
+        "counted as complete, but from an older report": {
+            kind: listing(s for s in not_in_api if facts[s][kind]["state"] == "ok")
+            for kind in ("shares", "eps", "equity")
+        },
         "without US-GAAP": listing(s for s, f in facts.items() if not f["us_gaap"]),
         "shares": shares,
         "eps 12 months": eps,
         "equity": equity,
         "debt": debt,
+        "with the reports themselves": files_result(
+            facts, after, owner, sectors, not_in_api, files
+        ),
         "companies with several symbols": {
             " ".join(names): {
                 "shares in the API": facts[name]["shares"]["state"]
                 if name in facts
                 else "not read",
-                "classes on the cover page": len(covers.get(name, [])),
-                "symbols matched on the cover page": sum(on_cover(s) for s in names),
+                "classes on the cover page": len(covers[name][0]) if name in covers else 0,
+                "symbols matched on the cover page": sum(on_cover(s) != "no" for s in names),
             }
             for name, names in several.items()
         },
         "symbols counted twice if each gets the company total": sum(
             len(names) - 1 for names in several.values()
-        ),
-        "gaps with two or more classes on the cover page": listing(
-            s for s in gaps if len(covers.get(owner[s], [])) > 1
         ),
     }
 

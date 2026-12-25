@@ -28,7 +28,13 @@ def company(**names: list[check.Json]) -> check.Json:
     """The names of a company, each with its facts. The unit follows from the name."""
 
     def unit(name: str) -> str:
-        return "USD/shares" if name in check.EPS else "shares" if "Shares" in name else "USD"
+        return (
+            "USD/shares"
+            if "PerShare" in name or "PerDilutedShare" in name
+            else "shares"
+            if "Shares" in name
+            else "USD"
+        )
 
     group = {name: {"units": {unit(name): facts}} for name, facts in names.items()}
     cover = {name: group.pop(name) for name in [check.COVER_SHARES] if name in group}
@@ -91,8 +97,28 @@ def test_eps_before_and_after_a_split_is_noticed(year_on_new_basis: bool) -> Non
         EarningsPerShareDiluted=eps, WeightedAverageNumberOfDilutedSharesOutstanding=shares
     )
     flags = check.eps_facts(facts, TODAY)["flags"]
-    assert ("EPS before and after a split are mixed" in flags) is not year_on_new_basis
+    assert ("the year is moved to the basis after a split" in flags) is not year_on_new_basis
+    if not year_on_new_basis:
+        assert check.eps_facts(facts, TODAY)["value"] == pytest.approx(0.4 + 0.35 - 0.3)
+        for row in shares:  # not a usual ratio: no value instead of a wrong one
+            row["val"] = 171 if row["val"] == 1000 else row["val"]
+        result = check.eps_facts(facts, TODAY)
+        assert (result["state"], result["reason"]) == (
+            "missing",
+            "EPS before and after a split, ratio not clear",
+        )
     assert "EPS of a used period was restated" not in flags
+
+
+def test_the_10_k_and_the_10_q_can_use_different_names() -> None:
+    eps = year_and_nine_months(4.0, 3.5, 3.0)
+    facts = company(
+        EarningsPerShareDiluted=[eps[1]],
+        IncomeLossFromContinuingOperationsPerDilutedShare=[eps[0], *eps[2:]],
+    )
+    result = check.eps_facts(facts, TODAY)
+    assert (result["state"], len(result["names"])) == ("ok", 2)
+    assert "different names in one sum" in result["flags"]
 
 
 def test_restated_and_amended_eps_uses_the_last_filing() -> None:
@@ -170,6 +196,7 @@ def test_two_debt_formulas_that_disagree() -> None:
     assert check.debt_facts(facts, "2026-06-30", TODAY)["flags"] == [
         "another date than equity",
         "short-term borrowing is a separate number",
+        "short-term borrowing is 10% of long-term debt or more",
         "two formulas differ by 1.1 times or more",
     ]
 
@@ -188,6 +215,96 @@ def test_shares_that_look_wrong() -> None:
     assert found["instead"] == ["WeightedAverageNumberOfDilutedSharesOutstanding"]
 
 
+def xbrl(*facts: tuple[str, str, str, str]) -> bytes:
+    """A made-up report: (name, value, "end" or "start end", "class=..." or "entity=...")."""
+    axes = {"class": "us-gaap:StatementClassOfStockAxis", "entity": "dei:LegalEntityAxis"}
+    contexts, values = [], []
+    for number, (name, value, when, dimension) in enumerate(facts):
+        *start, end = when.split()
+        dates = f"<startDate>{start[0]}</startDate><endDate>{end}</endDate>" if start else ""
+        axis, _, member = dimension.partition("=")
+        segment = (
+            f'<segment><d:explicitMember dimension="{axes[axis]}">{member}</d:explicitMember>'
+            "</segment>"
+            if member
+            else ""
+        )
+        contexts.append(
+            f'<context id="c{number}"><entity><identifier>1</identifier>{segment}</entity>'
+            f"<period>{dates or f'<instant>{end}</instant>'}</period></context>"
+        )
+        values.append(f'<g:{name} contextRef="c{number}">{value}</g:{name}>')
+    return (
+        '<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:d="urn:d" xmlns:g="urn:g">'
+        f"{''.join(contexts + values)}</xbrl>"
+    ).encode()
+
+
+def test_a_joint_report_never_adds_a_subsidiary() -> None:
+    body = xbrl(
+        ("EntityCentralIndexKey", "0000000007", "2026-09-30", ""),
+        ("EntityCentralIndexKey", "0000000008", "2026-09-30", "entity=x:PartMember"),
+        (check.COVER_SHARES, "100", "2026-10-20", ""),
+        (check.COVER_SHARES, "900", "2026-10-20", "entity=x:PartMember"),
+    )
+
+    def count(cik: int) -> float:
+        found = check.read_report(body, cik, "10-Q", "2026-10-30")["company"]
+        return float(check.rows(found, check.COVER_SHARES, "shares")[-1]["val"])
+
+    assert count(7) == 100
+    with pytest.raises(check.FetchError, match="another company"):
+        count(6)
+
+
+@pytest.mark.parametrize(
+    ("eps_b", "average", "how", "fits"),
+    [
+        ("0.02", 350.0, "several classes, different EPS", True),  # A is worth 50 of B
+        ("1.00", 305.0, "several classes, the same EPS", True),
+        ("1.00", 150.0, "several classes, the same EPS", False),
+        ("", 305.0, "several classes, no EPS per class", True),
+    ],
+)
+def test_classes_with_other_rights_are_not_just_added(
+    eps_b: str, average: float, how: str, fits: bool
+) -> None:
+    facts = [
+        ("EntityCentralIndexKey", "7", "2026-09-30", ""),
+        ("TradingSymbol", "TW.B", "2026-09-30", "class=g:CommonClassBMember"),
+        (
+            check.COVER_SHARES,
+            "1" if eps_b == "0.02" else "5",
+            "2026-10-20",
+            "class=g:CommonClassAMember",
+        ),
+        (check.COVER_SHARES, "300", "2026-10-20", "class=g:CommonClassBMember"),
+    ]
+    if eps_b:
+        when = "2026-01-01 2026-09-30"
+        facts.append(("EarningsPerShareBasic", "1.00", when, "class=x:EquivalentClassAMember"))
+        facts.append(("EarningsPerShareBasic", eps_b, when, "class=x:EquivalentClassBMember"))
+    report = check.read_report(xbrl(*facts), 7, "10-Q", "2026-10-30")
+    result = check.shares_from_classes(check.class_facts([report], TODAY), "TW.B", average)
+    assert (result["how"], result["own"], result["fits"]) == (how, "B", fits)
+    if eps_b == "0.02":
+        assert result["weights"]["A"] == pytest.approx(50)
+
+
+def test_an_old_cik_is_joined_only_when_the_numbers_agree() -> None:
+    old = company(NetIncomeLoss=year_and_nine_months(400, 350, 300))
+    new = company(NetIncomeLoss=year_and_nine_months(400, 350, 300)[2:])
+    assert check.same_history(old, new) == (2, 2)
+    new["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][1]["val"] = 1
+    assert check.same_history(old, new) == (1, 2)
+
+
+def test_only_usual_split_ratios() -> None:
+    assert check.split_ratio(32755, 819000) == 25
+    assert check.split_ratio(419.9, 139.9) == pytest.approx(1 / 3)
+    assert check.split_ratio(100, 171) is None
+
+
 def cover_page(*classes: tuple[str, str]) -> str:
     """Made up, with the structure of R1.htm of a filing."""
 
@@ -199,14 +316,23 @@ def cover_page(*classes: tuple[str, str]) -> str:
     for symbol, count in classes:
         rows += [row("rh", "A class"), row("ro", "Trading Symbol", symbol)] if symbol else []
         rows += [] if symbol else [row("rh", "Not listed")]
-        rows += [row("re", "Entity Common Stock, Shares Outstanding", "&#160;", count)]
+        rows += [row("re", "Entity Common Stock, Shares Outstanding (in shares)", "&#160;", count)]
     after = row("re", "Entity Common Stock, Shares Outstanding", "", "9")
     return f"<table>{''.join(rows)}</table><table>{after}</table>"
 
 
+@pytest.mark.parametrize(
+    "label", ["Entity Common Shares Outstanding", "Common Stock Shares Outstanding"]
+)
+def test_companies_choose_their_own_labels_on_the_cover_page(label: str) -> None:
+    html = cover_page(("TWA", "5")).replace("Entity Common Stock, Shares Outstanding", label)
+    html = html.replace("Trading Symbol", "Trading symbol")
+    assert check.cover_classes(html) == ([("TWA", 1)], {"TWA"})
+
+
 def test_the_cover_page_has_the_shares_of_each_class() -> None:
     html = cover_page(("TW-A", "5"), ("TW-B", "6"), ("", "1"), ("TWN", ""))
-    assert check.cover_classes(html) == [("TWA", 1), ("TWB", 1), ("", 1)]
+    assert check.cover_classes(html) == ([("TWA", 1), ("TWB", 1), ("", 1)], {"TWA", "TWB", "TWN"})
 
 
 REFERENCE = """symbol,name,sector,valid_to
@@ -214,6 +340,7 @@ AAA,Aaa Demo,Industrials,
 TW.A,Twin Demo,Real Estate,
 TW.B,Twin Demo,Real Estate,
 BAD,Bad Demo,Financials,
+LAG,Lag Demo,Utilities,
 CCC,Ccc Demo,Financials,
 OLD,Old Demo,Financials,2026-12-20
 """
@@ -222,7 +349,7 @@ OLD,Old Demo,Financials,2026-12-20
 def answers(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path.endswith("company_tickers.json"):
-        names = {"AAA": 1, "TW-A": 2, "TW-B": 2, "BAD": 3}
+        names = {"AAA": 1, "TW-A": 2, "TW-B": 2, "BAD": 3, "LAG": 4}
         rows = [
             {"ticker": ticker, "cik_str": cik, "title": f"{ticker[:2]} DEMO INC"}
             for ticker, cik in names.items()
@@ -237,10 +364,33 @@ def answers(request: httpx.Request) -> httpx.Response:
             LongTermDebt=[number("2026-09-30", 0)],
         )
         return httpx.Response(200, json=facts)
-    if path.endswith("CIK0000000002.json"):
+    if path.endswith("companyfacts/CIK0000000002.json"):
         return httpx.Response(200, json=company(StockholdersEquity=[number("2026-09-30", -5)]))
     if path == "/Archives/edgar/data/2/0261/R1.htm":
         return httpx.Response(200, text=cover_page(("TW.A", "5"), ("TW.B", "6")))
+    if path.endswith("companyfacts/CIK0000000004.json"):  # stops in spring
+        return httpx.Response(200, json=company(StockholdersEquity=[number("2026-03-31", 5)]))
+    if path == "/submissions/CIK0000000004.json":
+        recent = {
+            "form": ["8-K", "10-Q", "10-Q", "10-Q"],
+            "filingDate": ["2026-11-01", "2026-10-30", "2026-07-30", "2026-03-31"],
+            "accessionNumber": ["0-26-9", "0-26-8", "0-26-7", "0-26-1"],
+            "primaryDocument": ["a.htm", "lag-2026.htm", "b.htm", "c.htm"],
+        }
+        return httpx.Response(200, json={"filings": {"recent": recent}})
+    if path == "/Archives/edgar/data/4/0268/R1.htm":  # the symbol is not in the class
+        page = cover_page(("", "5"), ("", "6")).replace("Document Type", "Trading Symbol")
+        return httpx.Response(200, text=page.replace("10-Q", "LAG"))
+    if path == "/Archives/edgar/data/4/0268/lag-2026_htm.xml":
+        shares = check.COVER_SHARES
+        report = xbrl(
+            ("EntityCentralIndexKey", "0000000004", "2026-09-30", ""),
+            ("EntityCentralIndexKey", "0000000009", "2026-09-30", "entity=x:DaughterMember"),
+            (shares, "5", "2026-10-20", ""),
+            (shares, "700", "2026-10-20", "entity=x:DaughterMember"),
+            ("StockholdersEquity", "8", "2026-09-30", ""),
+        )
+        return httpx.Response(200, content=report)
     return httpx.Response(500)
 
 
@@ -262,17 +412,20 @@ def test_sec_counts_every_member_and_goes_on_after_a_failure(tmp_path: Path) -> 
 
     fetch = check.make_sec_fetch(f"tester {EMAIL}", httpx.MockTransport(handler))
     found = check.sec(fetch, TODAY, tmp_path / "cache")
-    assert (found["symbols"], found["companies"], found["facts read"]) == (5, 3, 2)
+    assert (found["symbols"], found["companies"], found["facts read"]) == (6, 4, 3)
     assert found["without CIK"] == "1: CCC"
-    assert found["SEC name starts differently"] == "3: BAD TW.A TW.B"
-    assert found["failed"] == {"BAD": "status 500"}
-    assert found["shares"]["complete"] == "1/5 (20.0%)"
-    assert found["shares"]["empty, limit is 10%"] == "4/5 (80.0%)"
+    assert found["SEC name starts differently"] == "4: BAD LAG TW.A TW.B"
+    assert found["failed"]["BAD"] == "status 500"
+    assert found["shares"]["complete"] == "1/6 (16.7%)"
+    assert found["shares"]["empty, limit is 10%"] == "5/6 (83.3%)"
     assert found["shares"]["by sector"]["Financials"] == "0/2 (0.0%)"
-    assert found["shares"]["gaps with this symbol on the cover page"] == "2/2 (100.0%)"
+    assert found["shares"]["gaps with several classes"] == "1: LAG"
+    assert found["shares"]["complete with the cover page, one class"] == "3/6 (50.0%)"
+    assert found["shares"]["complete with the cover page, sum of classes too"] == "4/6 (66.7%)"
+    assert found["filed 10-K and 10-Q that the API does not have"] == {"LAG": 2}
     assert found["equity"]["warnings"] == {"negative or zero": "1: TW.A"}
     assert found["debt"]["warnings"] == {"reported as zero": "1: AAA"}
-    assert found["debt"]["not found, which is not zero"] == "2: TW.A TW.B"
+    assert found["debt"]["not found, which is not zero"] == "3: LAG TW.A TW.B"
     assert found["companies with several symbols"]["TW.A TW.B"] == {
         "shares in the API": "missing",
         "classes on the cover page": 2,
@@ -280,10 +433,21 @@ def test_sec_counts_every_member_and_goes_on_after_a_failure(tmp_path: Path) -> 
     }
     assert found["symbols counted twice if each gets the company total"] == 1
 
+    # The reports: the number of the parent, not of the daughter. Two classes stay a gap here,
+    # because the list of filings of that company could not be read.
+    reports = found["with the reports themselves"]["values"]
+    assert reports["shares"]["after"] == "2/6 (33.3%)"
+    assert reports["shares"]["by cause"]["report is not in the API"] == "1 of 1 solved"
+    assert found["failed"]["TW.A (reports)"] == "status 500"
+
     # The second run asks only for what failed, and no file has the email.
     first, asked[:] = len(asked), []
-    assert check.sec(fetch, TODAY, tmp_path / "cache") == found
-    assert (first, asked) == (5, ["/api/xbrl/companyfacts/CIK0000000003.json"])
+    again = check.sec(fetch, TODAY, tmp_path / "cache")
+    for result in (found, again):
+        del result["with the reports themselves"]["cost in this run"]
+    assert again == found
+    failures = ["/api/xbrl/companyfacts/CIK0000000003.json", "/submissions/CIK0000000002.json"]
+    assert (first, sorted(asked)) == (10, failures)
     for file in (tmp_path / "cache").iterdir():
         assert EMAIL.encode() not in gzip.decompress(file.read_bytes())
 
