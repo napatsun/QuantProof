@@ -15,6 +15,7 @@ from pipelines.providers.sec_edgar._facts import (
     DEBT_NONCURRENT,
     DEBT_SHORT,
     DEBT_WHOLE,
+    EQUITY,
     Json,
 )
 from pipelines.providers.sec_edgar._reports import plain
@@ -22,6 +23,7 @@ from pipelines.providers.sec_edgar._reports import plain
 type Row = dict[str, str]  # of a file in data/reference
 
 FAR = 0.10  # from the average of the quarter
+ROUNDING = 1e6  # dollars: two lines of one report are rounded to a million at most
 SHORT = (
     *DEBT_SHORT,
     "ShortTermBankLoansAndNotesPayable",
@@ -32,6 +34,10 @@ DOUBTFUL = re.compile(
     r"|Warehouse|OtherBorrowings|RepurchaseAgreements|FederalHomeLoan"
 )
 SMALL = 0.01  # of all debt: lines below this change D/E less than gross or net book value does
+
+
+def warning(code: str, **args: float | str) -> Json:
+    return {"code": code, "args": args}
 
 
 def far(value: float, other: float) -> bool:
@@ -75,6 +81,7 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
         return {
             "company": one["value"],
             "symbol": one["value"],
+            "as_of": one["as_of"],
             "compare": one["basic"] or (listed and listed[0]) or one["balance"],
             "balance": on_balance(one),
         }
@@ -85,6 +92,7 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
         return {
             "company": number,
             "symbol": number,
+            "as_of": classes["as_of"],
             "compare": one["basic"] or one["balance"],
             "balance": on_balance(one) or next(iter(classes["balance"].values()), None),
         }
@@ -105,47 +113,58 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
     mine = {row["class"] for row in known if row["counts_in"] == own}
     return {
         "company": total,
+        "as_of": classes["as_of"],
         "symbol": weighted(counts, {key: rates[key] for key in mine}),
         "compare": one["basic"] or average or one["balance"] or weighted(classes["balance"], rates),
         "balance": weighted(classes["balance"], rates) or on_balance(one),
     }
 
 
+def adjusted(row: Row) -> bool:
+    """The approval changed the cover number or added a warning. Neither shows in a new report."""
+    return bool(row["use_shares"] != row["cover_shares"] or row["unvested_shares"])
+
+
 def hold(result: Json, symbol: str, accession: str, approvals: list[Row]) -> Json:
-    """Holds a count far from the average, unless the owner approved it for this very report."""
+    """Holds a count that is far from the average, unless the owner approved it for this report.
+
+    A symbol whose last approval left shares out or had a warning is held for every new report,
+    also when the count is near the average: LLY is only 5.5% above it with the shares of a trust.
+    """
     if "reason" in result:
         return result
-    for row in approvals:
-        if (row["symbol"], row["accession"]) == (symbol, accession):
-            if float(row["cover_shares"]) != result["symbol"]:
-                break
-            scale = float(row["use_shares"]) / result["symbol"]
-            approved = {
-                **result,
-                "company": result["company"] * scale,
-                "symbol": float(row["use_shares"]),
-                "approved": row["reason"],
-            }
-            if row["unvested_shares"]:
-                part = float(row["unvested_shares"])
-                approved["warning"] = (
-                    f"includes about {part / 1e6:.1f} million shares that are not vested "
-                    f"({part / approved['symbol']:.1%})"
-                )
-            if row["other_day"]:  # an exception: by the rule both counts are of the same day
-                part = float(row["cover_shares"]) - float(row["use_shares"])
-                approved["warning"] = (
-                    f"leaves out {part / 1e6:.1f} million shares, a count of {row['other_day']}"
-                )
-            if row["ratios"] == "after_merger":
-                approved["no_ratios"] = "shares of after a merger, report of before it"
-            return approved
-    if not result["compare"]:
+    mine = [row for row in approvals if row["symbol"] == symbol]
+    for row in mine:
+        if row["accession"] == accession and float(row["cover_shares"]) == result["symbol"]:
+            return approved(result, row)
+    ratio = result["company"] / result["compare"] if result["compare"] else None
+    last = max(mine, key=lambda row: row["approved_at"], default=None)
+    if (last and adjusted(last)) or (ratio and far(result["company"], result["compare"])):
+        reason = "APPROVAL_EXPIRED" if last else "FAR_FROM_AVERAGE"
+        return {**result, "reason": reason, "ratio": ratio, "held": True, "last": last}
+    if ratio is None:
         return {"reason": "NOTHING_TO_COMPARE"}
-    if far(result["company"], result["compare"]):
-        ratio = result["company"] / result["compare"]
-        return {"reason": "FAR_FROM_AVERAGE", "ratio": ratio, **result, "held": True}
     return result
+
+
+def approved(result: Json, row: Row) -> Json:
+    use = float(row["use_shares"])
+    scale = use / result["symbol"]
+    warnings = []
+    if row["unvested_shares"]:
+        part = float(row["unvested_shares"])
+        warnings.append(warning("UNVESTED_SHARES", shares=part, share=part / use))
+    if row["other_day"]:  # an exception: by the rule both counts are of the same day
+        part = float(row["cover_shares"]) - use
+        warnings.append(warning("SHARES_LEFT_OUT_OF_OTHER_DAY", shares=part, day=row["other_day"]))
+    return {
+        **result,
+        "company": result["company"] * scale,
+        "symbol": use,
+        "approved": row["reason"],
+        "after_merger": row["ratios"] == "after_merger",
+        "warnings": warnings,
+    }
 
 
 def eps(found: Json, symbol: str, known: list[Row]) -> Json:
@@ -233,7 +252,7 @@ def debt(found: Json) -> Json:
         unclear.pop("LineOfCredit", None)
     if sum(unclear.values()) > SMALL * total:
         return {"reason": "LINE_MAY_BE_LEFT_OUT", "lines": unclear}
-    return {"value": total} if sure else {"value": total, "warning": "SHORT_TERM_DEBT_UNKNOWN"}
+    return {"value": total, "warnings": [] if sure else [warning("SHORT_TERM_DEBT_UNKNOWN")]}
 
 
 def short_line(lines: dict[str, float]) -> float | None:
@@ -264,29 +283,75 @@ def left_out(
     return unclear
 
 
-def common(found: Json) -> Json:
+def parent_equity(found: Json) -> Json:
+    """The equity of the shareholders of the company, with preferred stock.
+
+    Some companies report only a total that has the part of other owners of their subsidiaries. That
+    part is taken off when the report has it for the same day and as a part of this total.
+    """
+    equity = found["equity"]
+    if equity["state"] != "ok":
+        return {"reason": "NO_EQUITY"}
+    total = equity["value"]
+    if equity["name"] == EQUITY[0]:
+        return {"value": total, "warnings": []}
+
+    def same(one: float, other: float) -> bool:
+        return abs(one - other) <= ROUNDING
+
+    lines = equity["lines"]
+    parent, other = lines["parent"], lines["other_minority"]
+    named = [value for value in (*lines["parts"], lines["minority"]) if value is not None]
+    # Some reports use these names for the part that can be redeemed, which is not in equity.
+    parts = [value for value in named if not (value and value in lines["redeemable"])]
+    if not parts and other is not None and any(same(total - other, value) for value in parent):
+        parts.append(other)
+    if any(not same(parts[0], part) for part in parts):
+        return {"reason": "NONCONTROLLING_UNCLEAR", "lines": parts, "total": total}
+    value = total - (parts[0] if parts else 0)
+    if any(not same(value, line) for line in parent):
+        return {"reason": "PARENT_EQUITY_DISAGREES", "lines": [*parent, value], "total": total}
+    if not parts:
+        return {"value": value, "warnings": [warning("NONCONTROLLING_MAY_BE_INCLUDED")]}
+    return {"value": value, "warnings": [], "total": total, "left_out": parts[0]}
+
+
+def parent_income(data: Json) -> Json:
+    """The income of 12 months without the part of other owners of the subsidiaries."""
+    income, everybody, others = data["income"], data["all_income"], data["minority_income"]
+    if income is not None:
+        if others and income == everybody:  # the name of the parent has the total
+            return {"reason": "INCOME_NOT_OF_PARENT"}
+        return {"value": income}
+    if everybody is None:
+        return {"reason": "NO_INCOME"}
+    if others is not None:
+        return {"value": everybody - others}
+    return {"reason": "INCOME_NOT_OF_PARENT"} if data["minority"] else {"value": everybody}
+
+
+def common(found: Json, equity: Json) -> Json:
     """Equity and income of the common shareholders, for P/B and ROE."""
-    data, equity = found["common"], found["equity"]
+    data = found["common"]
     preferred, count = data["preferred"], data["preferred_shares"]
     signs = bool(preferred or count or (data["dividends"] and count != 0))
     result: Json = {}
-    if equity["state"] != "ok":
-        result["equity"] = {"reason": "NO_EQUITY"}
+    if "reason" in equity:
+        result["equity"] = {"reason": equity["reason"]}
     # A value of less than a dollar per share is the par value, the rest is in other lines.
     elif signs and (not preferred or (count and preferred < count)):
-        result["equity"] = {"value": equity["value"], "warning": "PREFERRED_MAY_BE_INCLUDED"}
+        more = [warning("PREFERRED_MAY_BE_INCLUDED")]
+        result["equity"] = {"value": equity["value"], "warnings": equity["warnings"] + more}
     else:
-        result["equity"] = {"value": equity["value"] - (preferred or 0)}
+        value = equity["value"] - (preferred or 0)
+        result["equity"] = {"value": value, "warnings": equity["warnings"]}
+    income = parent_income(data)
     if data["common_income"] is not None:
         result["income"] = {"value": data["common_income"]}
-    elif data["income"] is None and not signs and data["all_income"] is not None:
-        result["income"] = {"value": data["all_income"]}
-    elif data["income"] is None:
-        result["income"] = {"reason": "NO_INCOME"}
-    elif not signs:
-        result["income"] = {"value": data["income"]}
+    elif "reason" in income or not signs:
+        result["income"] = income
     elif data["dividends"] is not None:
-        result["income"] = {"value": data["income"] - data["dividends"]}
+        result["income"] = {"value": income["value"] - data["dividends"]}
     else:
         result["income"] = {"reason": "NO_COMMON_INCOME"}
     return result

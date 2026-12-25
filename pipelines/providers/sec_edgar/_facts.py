@@ -89,7 +89,13 @@ COMMON_INCOME = (
     "NetIncomeLossAvailableToCommonStockholdersBasic",
     "NetIncomeLossAvailableToCommonStockholdersDiluted",
 )
-MINORITY = ("NetIncomeLossAttributableToNoncontrollingInterest", "MinorityInterest")
+MINORITY_INCOME = "NetIncomeLossAttributableToNoncontrollingInterest"
+MINORITY = "MinorityInterest"  # in equity, by its definition
+OTHER_MINORITY = "OtherMinorityInterests"  # the name does not say where it is shown
+REDEEMABLE = (  # shown between debt and equity, so never in a total of equity
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
+)
 ISSUED_SHARES = "CommonStockSharesIssued"
 TREASURY_SHARES = ("TreasuryStockCommonShares", "TreasuryStockShares")
 DEBT_LIKE = re.compile(
@@ -230,8 +236,10 @@ def shares_facts(company: Json, since: date) -> Json:
     if found and found[1]["val"] <= 0:
         found = None
     fresh = state(found, since)
+    treasury = newest(company, TREASURY_SHARES, "shares", since)
     return {
         "state": fresh,
+        "treasury_as_of": treasury[1]["end"] if treasury else None,
         "value": fresh_value(company, [COVER_SHARES], "shares", since),
         "as_of": found[1]["end"] if found and fresh == "ok" else None,
         "basic": fresh_value(company, BASIC_SHARES, "shares", since),
@@ -282,8 +290,14 @@ def debt_facts(company: Json, since: date) -> Json:
     }
 
 
+def same_day(company: Json, name: str, unit: str, day: str) -> float | None:
+    """The number of exactly this day, from the last filing that has it."""
+    found = [f for f in rows(company, name, unit) if "start" not in f and f["end"] == day]
+    return found[-1]["val"] if found else None
+
+
 def common_facts(company: Json, since: date) -> Json:
-    """What of the equity and of the income belongs to the holders of preferred stock."""
+    """What of the equity and of the income belongs to others than the common shareholders."""
 
     def year(names: Iterable[str]) -> float | None:
         for name in names:
@@ -292,18 +306,21 @@ def common_facts(company: Json, since: date) -> Json:
                 return float(found["value"])
         return None
 
+    def reported(name: str) -> bool:
+        return any(is_fresh(f["end"], since) and f["val"] for f in rows(company, name, "USD"))
+
     values = [fresh_value(company, [name], "USD", since) for name in PREFERRED]
-    minority = any(
-        rows(company, name, "USD") and is_fresh(rows(company, name, "USD")[-1]["end"], since)
-        for name in MINORITY
-    )
+    parent, everybody = (fresh_value(company, [name], "USD", since) for name in EQUITY)
     return {
         "preferred": max((value for value in values if value is not None), default=None),
         "preferred_shares": fresh_value(company, PREFERRED_SHARES, "shares", since),
         "dividends": year(PREFERRED_DIVIDENDS),
         "common_income": year(COMMON_INCOME),
         "income": year(["NetIncomeLoss"]),
-        "all_income": None if minority else year(["ProfitLoss"]),
+        "all_income": year(["ProfitLoss"]),
+        "minority_income": year([MINORITY_INCOME]),
+        "minority": any(map(reported, (MINORITY_INCOME, MINORITY, OTHER_MINORITY, *REDEEMABLE)))
+        or (parent is not None and everybody is not None and parent != everybody),
     }
 
 

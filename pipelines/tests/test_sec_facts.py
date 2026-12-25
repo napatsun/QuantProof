@@ -134,8 +134,12 @@ def test_no_debt_is_not_the_same_as_zero_debt() -> None:
 
 
 def xbrl(*facts: tuple[str, str, str, str]) -> bytes:
-    """A made-up report: (name, value, "end" or "start end", "class=..." or "entity=...")."""
-    axes = {"class": "us-gaap:StatementClassOfStockAxis", "entity": "dei:LegalEntityAxis"}
+    """A made-up report: (name, value, "end" or "start end", "class=...")."""
+    axes = {
+        "class": "us-gaap:StatementClassOfStockAxis",
+        "entity": "dei:LegalEntityAxis",
+        "owner": "us-gaap:StatementEquityComponentsAxis",
+    }
     contexts, values = [], []
     for number, (name, value, when, dimension) in enumerate(facts):
         *start, end = when.split()
@@ -262,3 +266,41 @@ def test_a_young_number_is_old_when_a_newer_report_is_filed(
     fresh = [found[kind]["state"] == "ok" for kind in ("shares", "eps", "equity")]
     assert fresh == [not filed_again] * 3
     assert (found["debt"]["path"] in check.DEBT_WHOLE) is not filed_again
+
+
+class OneReport(client.Files):
+    """One XBRL file from memory."""
+
+    def __init__(self, body: bytes | None) -> None:
+        self.body = body
+
+    def report(self, filing: check.Json) -> bytes:
+        if self.body is None:
+            raise client.NotFoundError
+        return self.body
+
+
+def test_the_owners_of_the_equity_are_read_from_the_report() -> None:
+    total, day = check.EQUITY[1], "2026-09-30"
+    body = xbrl(
+        ("EntityCentralIndexKey", "7", day, ""),
+        (total, "1000", day, ""),
+        (total, "920", day, "owner=us-gaap:ParentMember"),
+        (total, "80", day, "owner=us-gaap:NoncontrollingInterestMember"),
+        (total, "70", "2025-12-31", "owner=us-gaap:NoncontrollingInterestMember"),
+        (total, "5", day, "owner=us-gaap:RetainedEarningsMember"),
+        ("RedeemableNoncontrollingInterestEquityCarryingAmount", "30", day, ""),
+    )
+    filing = {"cik": 7, "form": "10-Q", "filed": "2026-10-30"}
+    api = company(MinorityInterest=[number("2025-12-31", 70), number(day, 80)])
+    assert whole.equity_lines(OneReport(body), api, filing, day) == {
+        "parent": [920],
+        "parts": [80],
+        "minority": 80,
+        "other_minority": None,
+        "redeemable": [30],
+    }
+    without = whole.equity_lines(OneReport(None), api, filing, day)
+    assert (without["parts"], without["minority"]) == ([], 80)  # the API still has it
+    other_day = whole.equity_lines(OneReport(None), api, filing, "2026-06-30")
+    assert other_day["minority"] is None

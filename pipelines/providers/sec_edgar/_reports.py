@@ -24,10 +24,13 @@ from pipelines.providers.sec_edgar._facts import (
     ISSUED_SHARES,
     JOIN_USD,
     MINORITY,
+    MINORITY_INCOME,
     NOT_DEBT,
+    OTHER_MINORITY,
     PREFERRED,
     PREFERRED_DIVIDENDS,
     PREFERRED_SHARES,
+    REDEEMABLE,
     TREASURY_SHARES,
     UNAMORTIZED,
     WEIGHTED_SHARES,
@@ -40,10 +43,15 @@ from pipelines.providers.sec_edgar._facts import (
 )
 
 CLASS_AXIS, ENTITY_AXIS = "StatementClassOfStockAxis", "LegalEntityAxis"
+EQUITY_AXIS = "StatementEquityComponentsAxis"
+EQUITY_PARTS = {"ParentMember": "parent", "NoncontrollingInterestMember": "minority"}
 FILE_NAMES = {
     *PREFERRED,
     *UNAMORTIZED,
-    *MINORITY,
+    MINORITY,
+    MINORITY_INCOME,
+    OTHER_MINORITY,
+    *REDEEMABLE,
     "ProfitLoss",
     *PREFERRED_SHARES,
     *PREFERRED_DIVIDENDS,
@@ -104,6 +112,7 @@ def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
     company: Json = {"facts": {"us-gaap": {}, "dei": {}}}
     classes: Json = {}
     symbols: dict[str, str] = {}
+    parts: list[Json] = []
     for e in root:
         name = local(e.tag)
         if name not in FILE_NAMES and (NOT_DEBT.search(name) or not DEBT_LIKE.search(name)):
@@ -114,6 +123,10 @@ def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
         if members.get(ENTITY_AXIS) not in own | {None}:
             continue
         rest = {axis: member for axis, member in members.items() if axis != ENTITY_AXIS}
+        if set(rest) == {EQUITY_AXIS} and name in EQUITY and "start" not in dates:
+            part, text = EQUITY_PARTS.get(rest[EQUITY_AXIS]), (e.text or "").strip()
+            if part and text:
+                parts.append({"part": part, "end": dates["end"], "val": float(text)})
         if set(rest) - {CLASS_AXIS}:
             continue
         key = class_key(rest[CLASS_AXIS]) if rest else ""
@@ -133,7 +146,7 @@ def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
         group = "dei" if name == COVER_SHARES else "us-gaap"
         names = target["facts"].setdefault(group, {})
         names.setdefault(name, {"units": {unit: []}})["units"][unit].append(fact)
-    return {"company": company, "classes": classes, "symbols": symbols}
+    return {"company": company, "classes": classes, "symbols": symbols, "equity_parts": parts}
 
 
 def merge(target: Json, more: Json) -> None:
@@ -152,7 +165,7 @@ def class_facts(reports: list[Json], since: date) -> Json:
         symbols |= report["symbols"]
         for key, found in report["classes"].items():
             merge(classes.setdefault(key, {"facts": {}}), found)
-    counts, rates = {}, {}
+    counts, rates, ends = {}, {}, []
     basic = {k: fresh_value(f, BASIC_SHARES, "shares", since) for k, f in classes.items()}
     balance = {k: fresh_value(f, BALANCE_SHARES, "shares", since) for k, f in classes.items()}
     for key, found in classes.items():
@@ -164,6 +177,7 @@ def class_facts(reports: list[Json], since: date) -> Json:
         cover = newest(found, [COVER_SHARES], "shares", since)
         if state(cover, since) == "ok" and cover and cover[1]["val"] > 0:
             counts[key] = cover[1]["val"]
+            ends.append(cover[1]["end"])
     eps = {}
     for key, found in classes.items():
         for names in (EPS_DILUTED, EPS_BASIC):
@@ -173,6 +187,7 @@ def class_facts(reports: list[Json], since: date) -> Json:
                 break
     return {
         "counts": counts,
+        "as_of": min(ends, default=None),
         "eps": eps,
         "rates": rates,
         "symbols": symbols,

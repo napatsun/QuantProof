@@ -4,6 +4,7 @@ import csv
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,10 +38,12 @@ def found(
         "shares": {
             "state": "ok" if one else "missing",
             "value": one,
+            "as_of": "2026-10-20",
             "basic": average,
             "balance": None,
         },
         "classes": {
+            "as_of": "2026-10-20",
             "counts": counts,
             "basic": basic,
             "balance": {},
@@ -97,6 +100,7 @@ def approval(accession: str, use: str) -> dict[str, str]:
         "unvested_shares": "",
         "other_day": "",
         "reason": "written in the report",
+        "approved_at": "2026-10-30",
     }
 
 
@@ -136,11 +140,14 @@ SHORT, PAPER = "ShortTermBorrowings", "CommercialPaper"
 def debt(path: int, value: float, unamortized: float | None = None, **lines: float) -> sec.Json:
     data = {"path": sec.DEBT_WHOLE[path], "value": value, "lines": lines}
     short = lines.get(SHORT)
-    return rules.debt({"debt": {**data, "short": short, "unamortized": unamortized}})
+    result = rules.debt({"debt": {**data, "short": short, "unamortized": unamortized}})
+    if result.get("warnings") == []:
+        del result["warnings"]
+    return result
 
 
 def test_unknown_short_term_debt_is_a_warning_and_never_zero() -> None:
-    warned = {"value": 100, "warning": "SHORT_TERM_DEBT_UNKNOWN"}
+    warned = {"value": 100, "warnings": [rules.warning("SHORT_TERM_DEBT_UNKNOWN")]}
     assert debt(1, 100, **{LTD: 100}) == warned
     assert debt(1, 100, **{LTD: 100, SHORT: 0}) == {"value": 100}  # reported as zero
     assert debt(1, 100, **{LTD: 100, SHORT: 30}) == {"value": 130}
@@ -177,7 +184,8 @@ def test_a_name_for_all_debt_may_be_only_the_long_term_debt() -> None:
 def test_long_term_debt_may_be_only_the_part_after_one_year() -> None:
     gross = "DebtInstrumentCarryingAmount"
     assert debt(1, 80, **{LTD: 80, DUE: 20, gross: 100}) == {"value": 100}
-    assert debt(1, 80, 1.0, **{LTD: 80, DUE: 20, gross: 81})["warning"] == "SHORT_TERM_DEBT_UNKNOWN"
+    (unknown,) = debt(1, 80, 1.0, **{LTD: 80, DUE: 20, gross: 81})["warnings"]
+    assert unknown["code"] == "SHORT_TERM_DEBT_UNKNOWN"
     assert debt(1, 80, **{LTD: 80, DUE: 20})["reason"] == "CURRENT_PART_UNCLEAR"
     assert debt(1, 100, **{LTD: 100, LATER: 100, CURRENT: 30})["reason"] == "FORMULAS_DISAGREE"
 
@@ -195,25 +203,127 @@ def test_a_line_that_may_be_left_out_makes_the_debt_empty() -> None:
     )
 
 
+NAMES = (
+    *("preferred", "preferred_shares", "dividends", "common_income", "income", "all_income"),
+    *("minority_income", "minority"),
+)
+
+
 def common(**data: float | None) -> sec.Json:
-    names = ("preferred", "preferred_shares", "dividends", "common_income", "income", "all_income")
-    return rules.common(
-        {"equity": {"state": "ok", "value": 1000}, "common": {n: data.get(n) for n in names}}
-    )
+    equity = {"value": 1000, "warnings": []}
+    return rules.common({"common": {name: data.get(name) for name in NAMES}}, equity)
 
 
 def test_preferred_stock_is_not_of_the_common_shareholders() -> None:
-    assert common(income=90) == {"equity": {"value": 1000}, "income": {"value": 90}}
+    assert common(income=90) == {
+        "equity": {"value": 1000, "warnings": []},
+        "income": {"value": 90},
+    }
     found = common(preferred=200, preferred_shares=2, dividends=10, income=90)
-    assert found == {"equity": {"value": 800}, "income": {"value": 80}}
+    assert found == {"equity": {"value": 800, "warnings": []}, "income": {"value": 80}}
     assert common(preferred=200, common_income=70, income=90)["income"] == {"value": 70}
 
 
 @pytest.mark.parametrize("data", [{"preferred_shares": 5}, {"preferred": 1, "preferred_shares": 5}])
 def test_preferred_stock_without_its_value_is_a_warning(data: dict[str, float]) -> None:
     found = common(income=90, **data)
-    assert found["equity"] == {"value": 1000, "warning": "PREFERRED_MAY_BE_INCLUDED"}
+    warned = [rules.warning("PREFERRED_MAY_BE_INCLUDED")]
+    assert found["equity"] == {"value": 1000, "warnings": warned}
     assert found["income"]["reason"] == "NO_COMMON_INCOME"
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"income": 90, "all_income": 100, "minority_income": 10}, {"value": 90}),
+        ({"all_income": 100, "minority_income": 10, "minority": 1}, {"value": 90}),
+        ({"all_income": 100}, {"value": 100}),  # no sign of other owners
+        ({"all_income": 100, "minority": 1}, {"reason": "INCOME_NOT_OF_PARENT"}),
+        (
+            {"income": 100, "all_income": 100, "minority_income": 10},
+            {"reason": "INCOME_NOT_OF_PARENT"},
+        ),
+        ({"income": 100, "all_income": 100, "minority_income": 0}, {"value": 100}),
+        ({}, {"reason": "NO_INCOME"}),
+    ],
+)
+def test_the_income_is_the_one_of_the_parent(data: dict[str, float], expected: sec.Json) -> None:
+    assert common(**data)["income"] == expected
+
+
+M = 1e6
+
+
+def equity(total: float, **lines: Any) -> sec.Json:
+    """Equity that is only reported with the part of other owners, in millions."""
+    none: sec.Json = {
+        "parent": [],
+        "parts": [],
+        "minority": None,
+        "other_minority": None,
+        "redeemable": [],
+    }
+    scaled = {
+        name: [v * M for v in value] if isinstance(value, list) else value * M
+        for name, value in lines.items()
+    }
+    found = {"state": "ok", "name": sec.EQUITY[1], "value": total * M, "lines": none | scaled}
+    return rules.parent_equity({"equity": found})
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        {"minority": 80},
+        {"parts": [80]},
+        {"parts": [80], "minority": 80, "parent": [920]},
+        {"parts": [80], "minority": 80.4, "parent": [919.6]},  # rounded in the text
+        {"other_minority": 80, "parent": [920]},
+        {"minority": 80, "redeemable": [30]},  # another part, outside the equity
+        {"minority": 30, "parts": [80], "redeemable": [30]},  # its name is used for that part
+    ],
+)
+def test_the_part_of_other_owners_is_taken_off(lines: dict[str, Any]) -> None:
+    found = equity(1000, **lines)
+    assert (found["value"], found["left_out"], found["warnings"]) == (920 * M, 80 * M, [])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        {},
+        {"redeemable": [80]},
+        {"minority": 80, "redeemable": [80]},  # shown between debt and equity
+        {"other_minority": 80},  # the name does not say where, and nothing confirms it
+        {"other_minority": 80, "parent": [1000]},
+        {"parent": [1000]},
+    ],
+)
+def test_without_a_sure_amount_nothing_is_taken_off_and_it_is_said(lines: dict[str, Any]) -> None:
+    found = equity(1000, **lines)
+    assert found["value"] == 1000 * M
+    assert [w["code"] for w in found["warnings"]] == ["NONCONTROLLING_MAY_BE_INCLUDED"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "reason"),
+    [
+        ({"parts": [80], "minority": 60}, "NONCONTROLLING_UNCLEAR"),
+        ({"minority": 80, "parent": [900]}, "PARENT_EQUITY_DISAGREES"),
+        ({"parent": [900]}, "PARENT_EQUITY_DISAGREES"),
+    ],
+)
+def test_lines_of_equity_that_disagree_give_no_value(lines: dict[str, Any], reason: str) -> None:
+    found = equity(1000, **lines)
+    assert found["reason"] == reason
+    assert "value" not in found
+    assert found["total"] == 1000 * M
+
+
+def test_the_equity_of_the_parent_is_used_as_it_is() -> None:
+    found = {"equity": {"state": "ok", "name": sec.EQUITY[0], "value": 5.0}}
+    assert rules.parent_equity(found) == {"value": 5.0, "warnings": []}
+    assert rules.parent_equity({"equity": {"state": "old"}}) == {"reason": "NO_EQUITY"}
 
 
 def eps_company(first: float, last: float, before: float = 100, after: float = 100) -> sec.Json:
@@ -261,11 +371,44 @@ def test_eps_with_the_history_of_another_company_is_empty() -> None:
 def test_an_approval_can_warn_or_keep_the_ratios_empty() -> None:
     distant = {"company": 115.0, "symbol": 115.0, "compare": 100.0}
     unvested = {**approval("1", "115"), "unvested_shares": "23"}
-    assert "(20.0%)" in rules.hold(distant, "TW", "1", [unvested])["warning"]
+    assert rules.hold(distant, "TW", "1", [unvested])["warnings"] == [
+        rules.warning("UNVESTED_SHARES", shares=23.0, share=0.2)
+    ]
     earlier = {**approval("1", "103"), "other_day": "2025-12-31"}
-    assert "2025-12-31" in rules.hold(distant, "TW", "1", [earlier])["warning"]
+    assert rules.hold(distant, "TW", "1", [earlier])["warnings"] == [
+        rules.warning("SHARES_LEFT_OUT_OF_OTHER_DAY", shares=12.0, day="2025-12-31")
+    ]
     merged = {**approval("1", "115"), "ratios": "after_merger"}
-    assert "merger" in rules.hold(distant, "TW", "1", [merged])["no_ratios"]
+    assert rules.hold(distant, "TW", "1", [merged])["after_merger"]
+
+
+@pytest.mark.parametrize(
+    ("last", "count", "reason"),
+    [
+        (approval("1", "115"), 105.0, None),  # approved as it was: only the 10% counts
+        (approval("1", "115"), 115.0, "APPROVAL_EXPIRED"),
+        (approval("1", "103"), 105.0, "APPROVAL_EXPIRED"),  # left shares out
+        ({**approval("1", "115"), "unvested_shares": "23"}, 105.0, "APPROVAL_EXPIRED"),
+        (None, 115.0, "FAR_FROM_AVERAGE"),
+    ],
+)
+def test_a_new_report_needs_a_new_approval(
+    last: Row | None, count: float, reason: str | None
+) -> None:
+    result = {"company": count, "symbol": count, "compare": 100.0}
+    found = rules.hold(result, "TW", "2", [last] if last else [])
+    assert found.get("reason") == reason
+    if reason:
+        assert (found["held"], found["last"], found["symbol"]) == (True, last, count)
+
+
+def test_the_newest_approval_decides() -> None:
+    result = {"company": 105.0, "symbol": 105.0, "compare": 100.0}
+    rows = [approval("1", "103"), {**approval("2", "115"), "approved_at": "2027-02-01"}]
+    assert "reason" not in rules.hold(result, "TW", "3", rows)
+    assert rules.hold(result, "TW", "3", [{**rows[0], "approved_at": "2027-03-01"}, rows[1]])[
+        "held"
+    ]
 
 
 def test_the_balance_sheet_number_is_the_one_near_the_average() -> None:
