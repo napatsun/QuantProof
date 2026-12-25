@@ -81,7 +81,13 @@ def test_a_tiny_class_may_have_no_average() -> None:
 
 def approval(accession: str, use: str) -> dict[str, str]:
     row = {"symbol": "TW", "accession": accession, "cover_shares": "115", "use_shares": use}
-    return {**row, "ratios": "ok", "unvested_shares": "", "reason": "written in the report"}
+    return {
+        **row,
+        "ratios": "ok",
+        "unvested_shares": "",
+        "other_day": "",
+        "reason": "written in the report",
+    }
 
 
 def test_a_count_far_from_the_average_is_held() -> None:
@@ -240,6 +246,8 @@ def test_an_approval_can_warn_or_keep_the_ratios_empty() -> None:
     distant = {"company": 115.0, "symbol": 115.0, "compare": 100.0}
     unvested = {**approval("1", "115"), "unvested_shares": "23"}
     assert "(20.0%)" in rules.hold(distant, "TW", "1", [unvested])["warning"]
+    earlier = {**approval("1", "103"), "other_day": "2025-12-31"}
+    assert "2025-12-31" in rules.hold(distant, "TW", "1", [earlier])["warning"]
     merged = {**approval("1", "115"), "ratios": "after_merger"}
     assert "merger" in rules.hold(distant, "TW", "1", [merged])["no_ratios"]
 
@@ -259,6 +267,8 @@ def test_the_approvals_have_their_source() -> None:
         assert r["ratios"] in {"ok", "after_merger"}
         assert r["reason"]
         date.fromisoformat(r["approved_at"])
+    other_day = [r["symbol"] for r in rules.read_csv(rules.APPROVALS) if r["other_day"]]
+    assert other_day == ["LLY"]  # the owner approves each exception to the rule of the same day
 
 
 def test_short_term_debt_must_have_the_same_day() -> None:

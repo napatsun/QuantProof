@@ -197,6 +197,11 @@ def hold(result: Json, symbol: str, accession: str, approvals: list[dict[str, st
                     f"includes about {part / 1e6:.1f} million shares that are not vested "
                     f"({part / approved['symbol']:.1%})"
                 )
+            if row["other_day"]:  # an exception: by the rule both counts are of the same day
+                part = float(row["cover_shares"]) - float(row["use_shares"])
+                approved["warning"] = (
+                    f"leaves out {part / 1e6:.1f} million shares, a count of {row['other_day']}"
+                )
             if row["ratios"] == "after_merger":
                 approved["no_ratios"] = "shares of after a merger, report of before it"
             return approved

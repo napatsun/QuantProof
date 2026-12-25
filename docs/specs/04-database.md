@@ -145,6 +145,25 @@ CREATE TABLE sentiment_daily (
 );
 ```
 
+### คอลัมน์ที่เสนอเพิ่มสำหรับงบจาก SEC
+**ยังไม่มีใน schema** ทำ migration ในส่วนที่ 2 ของ issue #22 ไม่ต้องเพิ่มตาราง เพราะหลักฐานของคลาสและการอนุมัติอยู่ใน `data/reference/` (03 ข้อ 5)
+
+| ตาราง | คอลัมน์ | ชนิด | ความหมาย |
+|---|---|---|---|
+| `fundamentals` | `class_shares` | double precision | หุ้นของคลาสที่ symbol นี้แทน รวมคลาสที่ไม่ได้ซื้อขายซึ่งนับเข้าตัวนี้ |
+| | `common_equity` | double precision | ส่วนของผู้ถือหุ้นหักหุ้นบุริมสิทธิ์ |
+| | `common_income_ttm` | double precision | กำไร 12 เดือนของผู้ถือหุ้นสามัญ |
+| | `accession` | text | เลขงบที่ใช้ `NULL` สำหรับเดโม |
+| | `filed_at` | date | วันที่ยื่นงบ |
+| | `notes` | jsonb NOT NULL DEFAULT '{}' | เหตุผลที่ว่างและคำเตือนรายค่า |
+| `valuations_latest` | `class_market_cap` | double precision | `class_shares` × ราคา ใช้กับช่อง heatmap |
+| | `notes` | jsonb NOT NULL DEFAULT '{}' | เหตุผลและคำเตือนที่ตามมาจากงบ |
+
+- **คอลัมน์เดิม:** `as_of` คือวันสิ้นงวดของงบ, `shares_outstanding` คือหุ้นทั้งบริษัทในหน่วยของคลาสที่ symbol นี้แทน, `equity` รวมหุ้นบุริมสิทธิ์ และ `market_cap` คือทั้งบริษัท
+- **รูปแบบ `notes`:** `{"debt": {"empty": "DISAGREE"}, "debt_to_equity": {"warnings": ["DEBT_MAY_BE_INCOMPLETE"]}}` ค่าที่ว่างต้องมี `empty` เสมอ และไม่พบข้อมูลต้องแยกจาก 0
+- **D/E และหนี้ที่มีค่า** ต้องมี `DEBT_MAY_BE_INCOMPLETE` ทุกแถวที่ `source` เป็น `sec_edgar`
+- ค่าที่พักไว้เก็บจำนวนบนหน้าปกและหุ้นเฉลี่ยใน `notes` เพื่อให้เจ้าของตรวจ แต่คอลัมน์ค่าเป็น `NULL`
+
 ## 2. งานวิเคราะห์
 
 ```sql
