@@ -33,6 +33,18 @@ uv run --env-file .env qts ingest rates       # ดอกเบี้ย UST13W
 uv run --env-file .env qts ingest fx          # USD/THB
 ```
 
+ราคาจริงจาก Alpaca ใช้ได้เฉพาะบนเครื่องของเจ้าของ key (`RUN_MODE=local`) ตั้ง `ALPACA_API_KEY_ID` และ `ALPACA_API_SECRET_KEY` ใน `.env` แล้วรันตามลำดับนี้ รอบแรกดึงตั้งแต่ปี 2016 ใช้ที่ราว 200 MB:
+
+```bash
+uv run --env-file .env qts trial run          # ลองกับหุ้น 5 ตัวในฐานข้อมูลแยกก่อน
+uv run --env-file .env qts trial drop         # ลบฐานข้อมูลทดลอง
+uv run --env-file .env qts ingest prices      # หุ้น, ETF, ปันผล และ split
+uv run --env-file .env qts ingest btc         # BTC/USD
+uv run --env-file .env qts valuations         # market cap, P/E, P/B, beta และ yield
+```
+
+ผลที่พิมพ์มีแค่จำนวน ถ้าใส่ `--details` จะมี symbol และวันที่ **ห้ามส่งผลแบบนี้ให้ AI หรือเผยแพร่**
+
 `qts weekly` รวมสองคำสั่งแรก ถ้ามีจำนวนหุ้นที่รออนุมัติ ดูวิธีใน [data/reference](data/reference/README.md)
 
 **วิธีหยุด:** กด `Ctrl+C` เพื่อหยุดเว็บและ API ส่วน Postgres ยังทำงานต่อ หยุดด้วย `docker compose stop` (ข้อมูลยังอยู่)
