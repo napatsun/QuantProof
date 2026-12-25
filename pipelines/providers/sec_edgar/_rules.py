@@ -13,7 +13,7 @@ from itertools import combinations
 
 from app.db.approvals import SYSTEM, Approval, Decisions
 
-from pipelines.providers.sec_edgar._cover import NOT_READ, Cover
+from pipelines.providers.sec_edgar._cover import CLASSES, Cover
 from pipelines.providers.sec_edgar._facts import (
     DEBT_ALL,
     DEBT_CURRENT,
@@ -177,10 +177,12 @@ def hold(
         return {"reason": "NOTHING_TO_COMPARE"} if ratio is None else result
     day = date.fromisoformat(result["as_of"])
     # With several classes the number of the cover is not that of the company.
-    seen = read(cover, day) if result["company"] == cover else Cover(NOT_READ)
+    seen = read(cover, day) if result["company"] == cover else Cover(CLASSES)
     average = result["average"]
     use = cover - seen.left_out if seen.left_out else None
-    if use and average and not blocked and abs(use - average) <= CLOSE * average:
+    # What the owner knew and the cover does not say must not be lost in silence.
+    plain = last is None or not (last.unvested_shares or last.other_day or last.ratios != "ok")
+    if use and average and plain and not blocked and abs(use - average) <= CLOSE * average:
         new = Approval(
             symbol=symbol,
             accession=report.accession,

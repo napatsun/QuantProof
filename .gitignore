@@ -49,6 +49,7 @@ pnpm-debug.log*
 # Real prices, portfolios and trade histories must never be committed.
 /data/raw/
 /data/snapshots/
+/data/private/
 /data/calibration/
 /snapshots/
 *.csv

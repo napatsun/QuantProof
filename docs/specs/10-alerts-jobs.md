@@ -123,7 +123,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 10. **ทุกแหล่งมีแถวของตัวเองใน `ingest_runs`** บันทึกข้อมูลกับสถานะใน transaction เดียวกัน ล้มเหลวแล้วข้อมูลเดิมยังอยู่ รอบที่ค้างเป็น `running` เพราะถูกปิดกลางคัน ให้รอบถัดไปเปลี่ยนเป็น `failed`
 11. **Exit code:** `0` ครบ, `1` ล้มเหลว, `3` ได้บางส่วน (`partial`) พร้อมพิมพ์ชื่อที่อ่านไม่ได้ รอบถัดไปห้ามถือว่า `partial` คือเสร็จแล้ว
     **ยกเว้นงานที่ใช้ข้อมูล Alpaca** (`prices`, `btc`, `valuations`, `trial`) ค่าเริ่มต้นและ `ingest_runs.error` มีแค่จำนวนต่อรหัส สถานะ และวันที่ของรอบ symbol, วันที่ของแต่ละรายการ และรหัสที่คิดจากราคาดูได้ด้วย `--details` ซึ่งขึ้นคำเตือนว่าห้ามส่งให้ AI หรือเผยแพร่ และห้ามมีราคาหรือค่าที่คำนวณทั้งสองแบบ
-12. บรรทัดสุดท้ายของ `qts ingest sec` และ `qts weekly` คือจำนวนหุ้นที่รอเจ้าของอนุมัติทุกครั้ง แม้เป็น 0
+12. บรรทัดสุดท้ายของ `qts ingest sec` และ `qts weekly` คือจำนวนหุ้นที่รอเจ้าของอนุมัติทุกครั้ง แม้เป็น 0 นับทั้งตัวที่ว่างและตัวที่ใช้จำนวนเดิมระหว่างรอ
 13. `SEC_CONTACT_EMAIL` ว่าง: `qts weekly` ข้ามงบพร้อมบอกเหตุผล ส่วน `qts ingest sec` ที่สั่งเองถือว่าล้มเหลว
 
 ```
@@ -131,10 +131,13 @@ qts ingest reference                     # S&P 500, กองทุน และ
 qts ingest sec                           # งบจาก SEC EDGAR
 qts ingest rates                         # UST13W
 qts ingest fx                            # USD/THB จาก ECB แล้ว Fed เติมวันที่ ECB ไม่มี
-qts ingest prices [--details]            # หุ้นและ ETF, ปันผล, split และงวดที่อาจขาด จาก Alpaca
-qts ingest btc [--details]               # BTC/USD จาก Alpaca
+qts shares list|approve|revoke           # การอนุมัติจำนวนหุ้น (03 ข้อ 3.6)
+qts shares check [--cache <โฟลเดอร์>]     # อ่านหน้าปกของงบทุกฉบับเพื่อตรวจตัวอ่าน ไม่อนุมัติอะไร
+qts ingest prices [--details] [--retry-missing]  # หุ้นและ ETF, ปันผล, split และงวดที่อาจขาด จาก Alpaca
+qts ingest btc [--details] [--retry-missing]     # BTC/USD จาก Alpaca
 qts valuations [--details]               # valuations_latest ไม่ใช้เครือข่าย รันหลัง sec และ prices
 qts trial run [--details]                # หุ้น 5 ตัว, SPY และ BTC สองรอบ ในฐานข้อมูลทดลองแยก
+qts trial names                          # Alpaca ตอบอย่างไรกับ symbol ที่เปลี่ยนชื่อ พิมพ์แค่จำนวน
 qts trial drop                           # ลบฐานข้อมูลทดลอง
 qts alerts evaluate --market US [--dry-run]
 qts pairs scan --universe SP500
@@ -150,7 +153,7 @@ qts snapshot <family_id>
 qts research run --data synthetic|real   # real เฉพาะ local (01 F-22)
 qts research publish <report>            # รับเฉพาะข้อมูลจำลอง
 qts ai check                             # ตรวจ key และโมเดลด้วยข้อมูลแต่งขึ้น (08 ข้อ 2)
-qts purge --source alpaca [--dry-run]    # ลบข้อมูลของแหล่ง (04 ข้อ 7)
+qts purge --source alpaca [--dry-run] [--yes]  # ลบข้อมูลของแหล่ง (04 ข้อ 7)
 qts backup --out backups/          # เข้ารหัสด้วย BACKUP_PASSPHRASE
 qts restore backups/<file>
 ```
@@ -167,4 +170,4 @@ qts restore backups/<file>
 - `/status` (เฉพาะ owner) แสดงการใช้โควตา AI ต่อผู้ให้บริการและกลุ่มวันนี้ และแจ้ง Discord วันละครั้งเมื่อกลุ่ม `visitor` หมด
 - Actions หยุดเองหลัง repo ไม่มีความเคลื่อนไหว 60 วัน งาน `official-weekly` แจ้ง Discord เมื่อ commit ล่าสุดเก่ากว่า 45 วัน
 - ข้อความเฝ้าระวังใน Discord และ log มีแค่ชื่องาน แหล่ง สถานะ และจำนวน ไม่มีชื่อหุ้นหรือค่าของข้อมูล
-- สำรองตาราง users, watchlists, portfolios, holdings, alerts ทุกสัปดาห์เป็นไฟล์เข้ารหัสใน `backups/` ที่ไม่ commit **ห้ามรวมตารางข้อมูลตลาดหรือผลที่คำนวณ** ไฟล์สำรองจึงไม่ต้องลบเมื่อเลิกใช้ Alpaca ทำเฉพาะ `local` ห้ามอัปโหลด
+- สำรองตาราง users, watchlists, portfolios, holdings, alerts และ `share_approvals` (มาจากงบสาธารณะของ SEC และสร้างใหม่เองไม่ได้) ทุกสัปดาห์เป็นไฟล์เข้ารหัสใน `backups/` ที่ไม่ commit **ห้ามรวมตารางข้อมูลตลาดหรือผลที่คำนวณ** ไฟล์สำรองจึงไม่ต้องลบเมื่อเลิกใช้ Alpaca ทำเฉพาะ `local` ห้ามอัปโหลด

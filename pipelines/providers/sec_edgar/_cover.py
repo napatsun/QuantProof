@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 FOUND, NOTHING, AMBIGUOUS, NOT_READ = "found", "nothing", "ambiguous", "not read"
+NOT_FETCHED = "not fetched"  # there was no answer, the next run asks again
+CLASSES = "several classes"  # each has its own number on the cover, so it is not read
 
 COVER = 30_000  # characters of text without tags, the cover is in the first part of them
 AROUND = 700  # characters after the count that can say something about it

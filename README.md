@@ -43,6 +43,12 @@ uv run --env-file .env qts ingest btc         # BTC/USD
 uv run --env-file .env qts valuations         # market cap, P/E, P/B, beta และ yield
 ```
 
+เลิกใช้ Alpaca แล้วต้องลบข้อมูลทั้งหมด **ลบแล้วกู้คืนไม่ได้** ดูก่อนว่าจะลบอะไรบ้างด้วย `--dry-run`:
+
+```bash
+uv run --env-file .env qts purge --source alpaca --dry-run
+```
+
 ผลที่พิมพ์มีแค่จำนวน ถ้าใส่ `--details` จะมี symbol และวันที่ **ห้ามส่งผลแบบนี้ให้ AI หรือเผยแพร่**
 
 `qts weekly` รวมสองคำสั่งแรก ถ้ามีจำนวนหุ้นที่รออนุมัติ ดูวิธีใน [data/reference](data/reference/README.md)

@@ -495,7 +495,7 @@ def test_a_cover_that_cannot_be_read_now_only_waits(
     outcome = ingest()
     assert outcome.run.status == "succeeded"
     (draft,) = outcome.drafts
-    assert "could not be read" in draft.method
+    assert "could not be read now" in draft.method
     covered.covers[1] = COVER
     assert len(ingest().approved) == 1
 

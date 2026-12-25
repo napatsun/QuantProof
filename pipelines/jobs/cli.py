@@ -12,7 +12,8 @@ from app.db.approvals import add_missing, read
 from app.db.engine import get_engine
 from sqlalchemy import Connection
 
-from pipelines.jobs import names, shares, trial
+from pipelines.jobs import covers, names, shares, trial
+from pipelines.jobs import purge as purging
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import (
     ERRORS,
@@ -27,7 +28,7 @@ from pipelines.jobs._runs import (
 )
 from pipelines.jobs.official import ingest_fx, ingest_rates
 from pipelines.jobs.prices import ingest_btc, ingest_prices
-from pipelines.jobs.reference import BY_HAND, ingest_assets, ingest_reference
+from pipelines.jobs.reference import BY_HAND, ingest_assets, ingest_reference, members_on
 from pipelines.jobs.sec import count_waiting, ingest_sec, report
 from pipelines.jobs.valuations import calculate
 from pipelines.providers import usdthb
@@ -78,6 +79,7 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
     _add_details(command)
     command.set_defaults(run=partial(_with_details, "valuations", valuations))
     _add_shares(commands.add_parser("shares", help="your decisions about share counts"))
+    _add_purge(commands.add_parser("purge", help="delete everything of a source, for ever"))
     small = commands.add_parser(
         "trial", help="tests with the real source: five stocks, SPY and BTC in their own database"
     ).add_subparsers(required=True)
@@ -87,6 +89,30 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
     words = "how Alpaca answers for symbols that changed: counts only, nothing is stored"
     small.add_parser("names", help=words).set_defaults(run=run_names)
     small.add_parser("drop", help="delete that database").set_defaults(run=drop_trial)
+
+
+def _add_purge(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--source", required=True, choices=purging.SOURCES)
+    parser.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
+    parser.add_argument("--yes", action="store_true", help="do not ask for the name of the source")
+    parser.set_defaults(run=run_purge)
+
+
+def run_purge(arguments: argparse.Namespace) -> int:
+    def work(connection: Connection) -> int:
+        _only_local()
+        return purging.purge(
+            get_engine(),
+            connection,
+            os.environ["DATABASE_URL"],
+            ROOT,
+            arguments.source,
+            _say,
+            None if arguments.yes else _ask,
+            dry_run=arguments.dry_run,
+        )
+
+    return _runner("purge", [work])(arguments)
 
 
 def _add_shares(parser: argparse.ArgumentParser) -> None:
@@ -102,6 +128,33 @@ def _add_shares(parser: argparse.ArgumentParser) -> None:
     back.add_argument("--accession", help="of the report, if it is not the newest approval")
     back.add_argument("--reason", default="taken back by the owner")
     back.set_defaults(run=_shares("revoke", _revoke_shares))
+    words = "read the cover of every report and show how well it works, nothing is approved"
+    check = parts.add_parser("check", help=words)
+    words = "folder with reports of the SEC, to read them again as they are"
+    check.add_argument("--cache", type=Path, metavar="FOLDER", help=words)
+    check.set_defaults(run=check_covers)
+
+
+def check_covers(arguments: argparse.Namespace) -> int:
+    """Without a database."""
+    if not _email():
+        print("qts shares check: FAILED: SEC_CONTACT_EMAIL is empty", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    try:
+        fetch = make_fetch(_email())
+    except ValueError as error:
+        print(f"qts shares check: FAILED: {error}", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    if arguments.cache is None:
+        files = Files(fetch, SEC_CACHE)
+    elif arguments.cache.is_dir():
+        files = Files(fetch, arguments.cache, max_age=float("inf"))
+    else:
+        print("qts shares check: FAILED: there is no such folder", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    symbols = members_on(REFERENCE / "sp500.csv", _today())
+    complete = covers.check_covers(files, read_classes(REFERENCE), symbols, _now(), _say)
+    return 0 if complete else EXIT_CODES[PARTIAL]
 
 
 type Decide = Callable[[Connection, argparse.Namespace], bool]
@@ -255,10 +308,14 @@ def _reported(name: str, work: Callable[[], Report], details: bool) -> int:
     return code
 
 
+def _only_local() -> None:
+    if os.environ.get("RUN_MODE", "local").strip() != "local":
+        raise JobError("data of Alpaca and Finnhub is only for RUN_MODE=local")
+
+
 def _alpaca() -> Alpaca:
     """The keys are only read here. Real prices stay on the computer of the owner."""
-    if os.environ.get("RUN_MODE", "local").strip() != "local":
-        raise JobError("data of Alpaca is only for RUN_MODE=local")
+    _only_local()
     names = "ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"
     first, second = (os.environ.get(name, "").strip() for name in names)
     if not (first and second):

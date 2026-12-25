@@ -7,7 +7,15 @@ from typing import Any
 from app.db.approvals import Approval
 
 from pipelines.providers.sec_edgar._client import link
-from pipelines.providers.sec_edgar._cover import AMBIGUOUS, FOUND, NOT_READ, NOTHING, Cover
+from pipelines.providers.sec_edgar._cover import (
+    AMBIGUOUS,
+    CLASSES,
+    FOUND,
+    NOT_FETCHED,
+    NOT_READ,
+    NOTHING,
+    Cover,
+)
 from pipelines.providers.sec_edgar._facts import Json
 from pipelines.providers.sec_edgar._rules import FAR, warning
 
@@ -29,6 +37,8 @@ class Draft:
     """None if this report does not say how many shares to leave out."""
     method: str
     url: str
+    seen: str
+    """What the reading of the cover found, see `_cover`."""
 
     def difference(self) -> str:
         """Of the cover from the average of the quarter."""
@@ -180,11 +190,14 @@ def draft(symbol: str, found: Json) -> Draft:
         proposed=proposed,
         method=method,
         url=link(filing),
+        seen=seen.state,
     )
 
 
 NO_PROPOSAL = {
     NOTHING: "the cover does not say that shares are left out",
     AMBIGUOUS: "the words of the cover are not clear",
-    NOT_READ: "the cover could not be read",
+    NOT_READ: "the count is not in the text of the cover",
+    NOT_FETCHED: "the report could not be read now",
+    CLASSES: "the company has several classes of shares",
 }

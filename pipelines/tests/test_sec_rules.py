@@ -203,6 +203,15 @@ def test_what_is_never_approved_automatically() -> None:
     # Only the balance sheet to compare with, which is of another day.
     balance = {**counted(115), "average": None}
     assert "new_approval" not in hold(balance, "2", cover=good)
+    # The owner said more about the last report than a cover can say.
+    for more in (
+        {"unvested_shares": 5.0},
+        {"other_day": date(2025, 12, 31)},
+        {"ratios": "after_merger"},
+    ):
+        last = approval("1", 100, **more)
+        assert "new_approval" not in hold(counted(115), "2", last, cover=good)
+    assert "new_approval" in hold(counted(115), "2", approval("1", 100), cover=good)
     # Several classes: the cover has one number for each. It is not read at all.
     classes = {**counted(115), "company": 230}
     assert "new_approval" not in hold(classes, "2")

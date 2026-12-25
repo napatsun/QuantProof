@@ -66,6 +66,15 @@ def ingest_reference(connection: Connection, path: Path) -> Run:
     return run
 
 
+def members_on(path: Path, day: date) -> list[str]:
+    """The symbols that are in the index on this day."""
+    return [
+        row["symbol"]
+        for row in _read(path)
+        if row["valid_from"] <= str(day) <= (row["valid_to"] or str(day))
+    ]
+
+
 def ingest_assets(connection: Connection, path: Path) -> Run:
     """The funds and the coin of assets.csv, which are in no index."""
     with recorded(connection, JOB, BY_HAND) as run:

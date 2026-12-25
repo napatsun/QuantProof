@@ -3,6 +3,7 @@
 # ruff: noqa: F811 - the fixtures of test_ingest are arguments here
 
 from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -11,12 +12,14 @@ from sqlalchemy.exc import DBAPIError
 
 from pipelines.cli import main
 from pipelines.jobs import cli
+from pipelines.jobs.reference import members_on
 from pipelines.tests.test_ingest import (  # noqa: F401 - fixtures
     FUNDAMENTALS,
     Sec,
     approval,
     commands,
     covered,
+    members,
     query,
     scalars,
     sec,
@@ -217,3 +220,41 @@ def test_decisions_are_only_added(
     with pytest.raises(DBAPIError), database.begin() as connection:
         connection.exec_driver_sql(command)
     assert len(rows(database)) == 1
+
+
+def test_the_check_of_all_covers(
+    covered: Sec,
+    commands: Sec,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It needs no database, and also reads the covers of counts that are not held."""
+    covered.names[1]["EntityCommonStockSharesOutstanding"] = 120_000
+    covered.covers[2] = "On October 20, 2026 there were 100 shares outstanding."
+    monkeypatch.setattr(cli, "members_on", lambda *_: ["ONE", "TWO"])
+    monkeypatch.setattr(cli, "get_engine", None)
+    monkeypatch.delenv("DATABASE_URL")
+    assert main(["shares", "check"]) == 0
+    shown = capsys.readouterr().out
+    assert "says how many shares to leave out: 1" in shown
+    assert "leaves nothing out: 1" in shown
+    assert "ONE: 120,000 - 20,000" in shown
+    assert "without any earlier decision: 1" in shown
+    del covered.covers[2]
+    (text,) = (tmp_path / "cache").glob("text-2-*")
+    text.unlink()
+    assert main(["shares", "check"]) == 3
+    assert "could not be read now: 1" in capsys.readouterr().out
+    assert main(["shares", "check", "--cache", str(tmp_path / "none")]) == 1
+    monkeypatch.setenv("SEC_CONTACT_EMAIL", "")
+    assert main(["shares", "check"]) == 1
+
+
+def test_the_members_of_a_day(tmp_path: Path) -> None:
+    file = members(
+        tmp_path / "a.csv", "AA,A,Energy,2020-01-01,", "BB,B,Energy,2020-01-01,2026-03-01"
+    )
+    assert members_on(file, date(2026, 3, 1)) == ["AA", "BB"]
+    assert members_on(file, date(2026, 3, 2)) == ["AA"]
+    assert members_on(file, date(2019, 3, 2)) == []

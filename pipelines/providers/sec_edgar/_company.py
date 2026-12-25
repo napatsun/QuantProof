@@ -15,7 +15,7 @@ from pipelines.providers.sec_edgar._client import (
     link,
     since_report,
 )
-from pipelines.providers.sec_edgar._cover import NOT_READ, Cover, plain_text, read_cover
+from pipelines.providers.sec_edgar._cover import NOT_FETCHED, Cover, plain_text, read_cover
 from pipelines.providers.sec_edgar._facts import Json
 from pipelines.providers.sec_edgar._rules import Row
 
@@ -48,7 +48,7 @@ def values(
         try:
             return read_cover(plain_text(files.text(filings[0])), count, day)
         except FetchError:  # the owner can still decide, and the next run asks again
-            return Cover(NOT_READ)
+            return Cover(NOT_FETCHED)
 
     count, equity = rules.shares(found, symbol, known), rules.parent_equity(found)
     return {
