@@ -466,6 +466,7 @@ class _Prices:
             f"requests: {self.source.requests:,}, whole histories: {self.histories:,}, "
             f"rows added, changed or deleted: {self.changed:,}",
             _asked_again(self.asked_again, self.filled, given_up),
+            f"events that the source has with an old symbol: {self.source.from_old_symbols:,}",
         ]
         report.facts.append(
             _rows(self.connection, ("prices_daily", "corporate_events", "data_gaps"))

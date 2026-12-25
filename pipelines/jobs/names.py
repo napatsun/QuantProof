@@ -1,7 +1,7 @@
 """How does the source answer for a company that changed its symbol? (spec 03, section 3.5)
 
-Its documentation does not say it, so the owner runs this before a rule is written. It reads the
-symbols of the database, asks the source and prints counts only. It stores nothing.
+Its documentation does not say it. The rule in `Alpaca.events` is from what this showed. It reads
+the symbols of the database, asks the source and prints counts only. It stores nothing.
 """
 
 from collections import Counter
@@ -13,7 +13,7 @@ from itertools import batched
 from sqlalchemy import Connection, text
 
 from pipelines.jobs._runs import JobError
-from pipelines.providers.alpaca import TYPES, Alpaca, Json
+from pipelines.providers.alpaca import TYPES, Alpaca, Json, cusips_of
 
 MANY = 100  # symbols in one request
 SYMBOLS = """
@@ -74,7 +74,7 @@ def _describe(
     counts: Counter[str] = Counter()
     for item in found:
         kind, row = item
-        day, cusips = _day(row), _cusips(row)
+        day, cusips = _day(row), cusips_of(row)
         counts["all"] += 1
         counts["without an ex-date"] += day is None
         counts["without a CUSIP"] += not cusips
@@ -136,12 +136,8 @@ def _day(row: Json) -> date | None:
         return None
 
 
-def _cusips(row: Json) -> set[str]:
-    return {str(row[name]) for name in ("cusip", "old_cusip", "source_cusip") if row.get(name)}
-
-
 def _key(item: Item) -> tuple[str, ...] | None:
     """The same event in two answers, also when it is written with another symbol."""
     kind, row = item
     day = _day(row)
-    return (kind, str(day), *sorted(_cusips(row))) if day else None
+    return (kind, str(day), *sorted(cusips_of(row))) if day else None
