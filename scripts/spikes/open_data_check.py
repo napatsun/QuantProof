@@ -114,7 +114,39 @@ DEBT_WHOLE = (
 )
 CLASS_RATE = "CommonStockConversionRate"  # V reports it for each class and quarter
 JOIN_USD = ("NetIncomeLoss", "StockholdersEquity", "Assets")
+PREFERRED = (
+    "PreferredStockValue",
+    "PreferredStockValueOutstanding",
+    "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount",
+    "PreferredStockIncludingAdditionalPaidInCapital",
+)
+UNAMORTIZED = (
+    "DebtInstrumentUnamortizedDiscountPremiumAndDebtIssuanceCostsNet",
+    "DebtInstrumentUnamortizedDiscountPremiumNet",
+)
+PREFERRED_SHARES = ("PreferredStockSharesOutstanding", "PreferredStockSharesIssued")
+PREFERRED_DIVIDENDS = (
+    "PreferredStockDividendsIncomeStatementImpact",
+    "PreferredStockDividendsAndOtherAdjustments",
+    "DividendsPreferredStock",
+)
+COMMON_INCOME = (
+    "NetIncomeLossAvailableToCommonStockholdersBasic",
+    "NetIncomeLossAvailableToCommonStockholdersDiluted",
+)
+MINORITY = ("NetIncomeLossAttributableToNoncontrollingInterest", "MinorityInterest")
+ISSUED_SHARES = "CommonStockSharesIssued"
+TREASURY_SHARES = ("TreasuryStockCommonShares", "TreasuryStockShares")
 FILE_NAMES = {
+    *PREFERRED,
+    *UNAMORTIZED,
+    *MINORITY,
+    "ProfitLoss",
+    *PREFERRED_SHARES,
+    *PREFERRED_DIVIDENDS,
+    *COMMON_INCOME,
+    ISSUED_SHARES,
+    *TREASURY_SHARES,
     *DEBT_KNOWN,
     *JOIN_USD,
     *EQUITY,
@@ -132,7 +164,9 @@ VALUES = ("shares", "eps", "equity", "debt")
 OFFICIAL_RATES = {"BRK.B": {"A": 1500.0, "B": 1.0}, "MA": {"A": 1.0, "B": 1.0}}
 NOT_COMMON = re.compile(r"Preferred|Units?$|Diluted|Warrant")
 PREDECESSORS = {"SYY": 96021, "XOM": 34088}  # new holding companies, checked by hand on EDGAR
-DEBT_LIKE = re.compile(r"Debt|Borrowing|Notes|LoansPayable|CommercialPaper|LineOfCredit")
+DEBT_LIKE = re.compile(
+    r"Debt|Borrowing|Notes|LoansPayable|CommercialPaper|LineOfCredit|AdvancesFromFederalHomeLoan"
+)
 ONE_FOR_ONE = re.compile(
     r"(one|share)[- ](for|to)[- ](one|share)\b|1[- ]?(:|for|to)[- ]?1\b|(same|equal) number of"
     r"|(into|for) (one|1)( \(1\))? (fully paid and non-?assessable )?share",
@@ -141,6 +175,7 @@ ONE_FOR_ONE = re.compile(
 NOT_DEBT = re.compile(
     r"Securities|Receivable|FairValue|FaceAmount|Unamortized|Issuance|Maturit|Capacity|Interest"
     r"|Discount|Premium|AvailableForSale|HeldToMaturity|Collateral|Allowance|Gain|Tax|Investment"
+    r"|OtherThanLongterm|Expire|AssetsCarrying|AndEquity|RepurchaseAmount|NotSubjectToMaster|ByBranch"
 )
 COUNT_ONLY = {  # normal for most companies, so the symbols say nothing
     "Q4 is reported",
@@ -313,6 +348,8 @@ def shares_facts(company: Json, since: date) -> Json:
     result["value"] = fresh_value(company, [COVER_SHARES], "shares", since)
     result["basic"] = fresh_value(company, BASIC_SHARES, "shares", since)
     result["balance"] = fresh_value(company, BALANCE_SHARES, "shares", since)
+    result["issued"] = fresh_value(company, [ISSUED_SHARES], "shares", since)
+    result["treasury"] = fresh_value(company, TREASURY_SHARES, "shares", since)
     average = newest(company, WEIGHTED_SHARES, "shares", since)
     other = newest(company, BALANCE_SHARES, "shares", since)
     if result["state"] != "ok":
@@ -392,7 +429,14 @@ def debt_facts(company: Json, equity_end: str | None, since: date) -> Json:
     ]
     names = [name for name, _ in used]
     short = fresh(DEBT_SHORT)
-    same_day = short and used and short[1]["end"] == used[0][1]["end"]
+    day = used[0][1]["end"] if used else ""
+    same_day = short and short[1]["end"] == day
+    lines = {}
+    for name in company["facts"].get("us-gaap", {}):
+        if name in DEBT_KNOWN or (DEBT_LIKE.search(name) and not NOT_DEBT.search(name)):
+            same = [f for f in rows(company, name, "USD") if "start" not in f and f["end"] == day]
+            if same:
+                lines[name] = same[-1]["val"]
     return {
         "path": path,
         "names": names,
@@ -400,6 +444,33 @@ def debt_facts(company: Json, equity_end: str | None, since: date) -> Json:
         "unknown": unknown,
         "value": sum(fact["val"] for _, fact in used) if used else None,
         "short": short[1]["val"] if short and same_day else None,
+        "lines": lines,
+        "unamortized": fresh_value(company, UNAMORTIZED, "USD", since),
+    }
+
+
+def common_facts(company: Json, since: date) -> Json:
+    """What of the equity and of the income belongs to the holders of preferred stock."""
+
+    def year(names: Iterable[str]) -> float | None:
+        for name in names:
+            found = last_twelve_months(periods(company, name, "USD"))
+            if "value" in found and is_fresh(str(found["end"]), since):
+                return float(found["value"])
+        return None
+
+    values = [fresh_value(company, [name], "USD", since) for name in PREFERRED]
+    minority = any(
+        rows(company, name, "USD") and is_fresh(rows(company, name, "USD")[-1]["end"], since)
+        for name in MINORITY
+    )
+    return {
+        "preferred": max((value for value in values if value is not None), default=None),
+        "preferred_shares": fresh_value(company, PREFERRED_SHARES, "shares", since),
+        "dividends": year(PREFERRED_DIVIDENDS),
+        "common_income": year(COMMON_INCOME),
+        "income": year(["NetIncomeLoss"]),
+        "all_income": None if minority else year(["ProfitLoss"]),
     }
 
 
@@ -531,6 +602,16 @@ def eps_facts(company: Json, since: date) -> Json:
                 return {"state": "missing", "names": [], "flags": [], "reason": reason}
             flags.append("the year is moved to the basis after a split")
             ttm["value"] += found[year][-1]["val"] * (1 / ratio - 1)
+    changes = {}
+    for period in ttm["used"]:
+        before, after = found[period][0]["val"], found[period][-1]["val"]
+        ratio = 1.0
+        if period in split:
+            ratio = split_ratio(shares[period][0]["val"], shares[period][-1]["val"]) or 1.0
+        if before and abs(after * ratio / before - 1) > 0.10:
+            if any(abs(after * scale / before - 1) < 0.02 for scale in (1e3, 1e6)):
+                continue  # the first report had the wrong unit, the last one is used
+            changes[f"{period[0]} {period[1]}"] = [before, after, ratio]
     if ttm["value"] < 0:
         flags.append("loss")
     if any(found[p][-1]["val"] != found[p][0]["val"] for p in ttm["used"] if p not in split):
@@ -552,6 +633,7 @@ def eps_facts(company: Json, since: date) -> Json:
         "flags": flags,
         "method": ttm["method"],
         "value": ttm["value"],
+        "changes": changes,
     }
 
 
@@ -583,6 +665,7 @@ def measure(company: Json, since: date) -> Json:
             "flags": ["negative or zero"] if equity and equity[1]["val"] <= 0 else [],
         },
         "debt": debt_facts(company, equity[1]["end"] if equity else None, since),
+        "common": common_facts(company, since),
         "first_filed": min(filed, default=None),
         "last_filing": last["accn"] if last else None,
         "last_filed": last["filed"] if last else "",
@@ -694,7 +777,9 @@ def read_report(xml: bytes, cik: int, form: str, filed: str) -> Json:
     symbols: dict[str, str] = {}
     for e in root:
         name = local(e.tag)
-        if name not in FILE_NAMES or e.attrib.get("contextRef") not in contexts:
+        if name not in FILE_NAMES and (NOT_DEBT.search(name) or not DEBT_LIKE.search(name)):
+            continue
+        if e.attrib.get("contextRef") not in contexts:
             continue
         dates, members = contexts[e.attrib["contextRef"]]
         if members.get(ENTITY_AXIS) not in own | {None}:
