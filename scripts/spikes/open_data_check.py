@@ -64,6 +64,8 @@ WEIGHTED_SHARES = (
     "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
     "WeightedAverageNumberOfSharesOutstandingBasic",
 )
+# The cover counts issued shares, so the basic average is the one to compare with.
+BASIC_SHARES = (WEIGHTED_SHARES[2], WEIGHTED_SHARES[1], WEIGHTED_SHARES[0])
 EPS_UNIT = "USD/shares"
 EPS_DILUTED = (
     "EarningsPerShareDiluted",
@@ -298,11 +300,19 @@ def moved(before: float, after: float, times: float) -> bool:
     return max(before / after, after / before) >= times
 
 
+def fresh_value(company: Json, names: Iterable[str], unit: str, since: date) -> float | None:
+    found = newest(company, names, unit, since)
+    return found[1]["val"] if found and state(found, since) == "ok" else None
+
+
 def shares_facts(company: Json, since: date) -> Json:
     found = newest(company, [COVER_SHARES], "shares", since)
     if found and found[1]["val"] <= 0:
         found = None
     result: Json = {"state": state(found, since), "names": [found[0]] if found else [], "flags": []}
+    result["value"] = fresh_value(company, [COVER_SHARES], "shares", since)
+    result["basic"] = fresh_value(company, BASIC_SHARES, "shares", since)
+    result["balance"] = fresh_value(company, BALANCE_SHARES, "shares", since)
     average = newest(company, WEIGHTED_SHARES, "shares", since)
     other = newest(company, BALANCE_SHARES, "shares", since)
     if result["state"] != "ok":
@@ -381,7 +391,16 @@ def debt_facts(company: Json, equity_end: str | None, since: date) -> Json:
         )
     ]
     names = [name for name, _ in used]
-    return {"path": path, "names": names, "flags": flags, "unknown": unknown}
+    short = fresh(DEBT_SHORT)
+    same_day = short and used and short[1]["end"] == used[0][1]["end"]
+    return {
+        "path": path,
+        "names": names,
+        "flags": flags,
+        "unknown": unknown,
+        "value": sum(fact["val"] for _, fact in used) if used else None,
+        "short": short[1]["val"] if short and same_day else None,
+    }
 
 
 # A period is (start, end). Its facts are in the order of filing: the last one is in force.
@@ -560,6 +579,7 @@ def measure(company: Json, since: date) -> Json:
         "equity": {
             "state": state(equity, since),
             "names": [equity[0]] if equity else [],
+            "value": fresh_value(company, EQUITY, "USD", since),
             "flags": ["negative or zero"] if equity and equity[1]["val"] <= 0 else [],
         },
         "debt": debt_facts(company, equity[1]["end"] if equity else None, since),
@@ -719,6 +739,8 @@ def class_facts(reports: list[Json], since: date) -> Json:
         for key, found in report["classes"].items():
             merge(classes.setdefault(key, {"facts": {}}), found)
     counts, rates = {}, {}
+    basic = {k: fresh_value(f, BASIC_SHARES, "shares", since) for k, f in classes.items()}
+    balance = {k: fresh_value(f, BALANCE_SHARES, "shares", since) for k, f in classes.items()}
     for key, found in classes.items():
         if NOT_COMMON.search(key):
             continue
@@ -735,7 +757,14 @@ def class_facts(reports: list[Json], since: date) -> Json:
             if by_period:
                 eps[key] = by_period
                 break
-    return {"counts": counts, "eps": eps, "rates": rates, "symbols": symbols}
+    return {
+        "counts": counts,
+        "eps": eps,
+        "rates": rates,
+        "symbols": symbols,
+        "basic": basic,
+        "balance": balance,
+    }
 
 
 def shares_from_classes(found: Json, symbol: str, average: float | None, words: str) -> Json:
