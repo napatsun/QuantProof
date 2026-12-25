@@ -30,6 +30,7 @@ SECONDS_BETWEEN = 0.65  # at most 93 requests in a minute, the plan allows 200
 NEW_YORK = ZoneInfo("America/New_York")
 
 SPLIT, ALL = "split", "all"
+TYPES = ("cash_dividend", "forward_split", "reverse_split", "spin_off", "stock_dividend")
 
 type Json = dict[str, Any]
 
@@ -137,7 +138,7 @@ class Alpaca:
         """All events of each symbol since 2016. None if one of them cannot be read."""
         params = {
             "symbols": ",".join(symbols),
-            "types": "cash_dividend,forward_split,reverse_split,spin_off,stock_dividend",
+            "types": ",".join(TYPES),
             "start": str(FIRST_DAY),
             "end": str(self.clock().date() + AHEAD),
             "limit": 1000,
@@ -163,6 +164,26 @@ class Alpaca:
             except ValueError:
                 result[symbol] = None
         return result
+
+    def actions(
+        self, types: Sequence[str], *, symbols: Sequence[str] = (), cusips: Sequence[str] = ()
+    ) -> list[tuple[str, Json]]:
+        """The items since 2016 as the source writes them, each with the name of its part."""
+        if bool(symbols) == bool(cusips):
+            raise ValueError("ask for symbols or for CUSIPs")
+        params = {
+            "symbols" if symbols else "cusips": ",".join(symbols or cusips),
+            "types": ",".join(types),
+            "start": str(FIRST_DAY),
+            "end": str(self.clock().date() + AHEAD),
+            "limit": 1000,
+        }
+        found = []
+        for page in self._pages(ACTIONS, params):
+            with _expected():
+                for kind, rows in (page.get("corporate_actions") or {}).items():
+                    found += [(kind, dict(row)) for row in rows]
+        return found
 
     # --- Requests
 

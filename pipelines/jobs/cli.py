@@ -11,7 +11,7 @@ from pathlib import Path
 from app.db.engine import get_engine
 from sqlalchemy import Connection
 
-from pipelines.jobs import trial
+from pipelines.jobs import names, trial
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import (
     ERRORS,
@@ -68,11 +68,13 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
         title = name if group is commands else f"ingest {name}"
         command.set_defaults(run=partial(_with_details, title, step))
     small = commands.add_parser(
-        "trial", help="five stocks, SPY and BTC twice in a database of their own"
+        "trial", help="tests with the real source: five stocks, SPY and BTC in their own database"
     ).add_subparsers(required=True)
     start = small.add_parser("run", help="make the database, or make it again, and test the ingest")
     _add_details(start)
     start.set_defaults(run=run_trial)
+    words = "how Alpaca answers for symbols that changed: counts only, nothing is stored"
+    small.add_parser("names", help=words).set_defaults(run=run_names)
     small.add_parser("drop", help="delete that database").set_defaults(run=drop_trial)
 
 
@@ -197,6 +199,15 @@ def run_trial(arguments: argparse.Namespace) -> int:
         )
 
     return _trial("run", work)
+
+
+def run_names(_: argparse.Namespace) -> int:
+    def work(_: str) -> bool:
+        source = _alpaca()
+        with get_engine().connect() as connection:
+            return names.count_names(connection, source, partial(print, flush=True))
+
+    return _trial("names", work)
 
 
 def drop_trial(_: argparse.Namespace) -> int:
