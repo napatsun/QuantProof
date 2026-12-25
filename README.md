@@ -51,6 +51,15 @@ uv run --env-file .env qts purge --source alpaca --dry-run
 
 ผลที่พิมพ์มีแค่จำนวน ถ้าใส่ `--details` จะมี symbol และวันที่ **ห้ามส่งผลแบบนี้ให้ AI หรือเผยแพร่**
 
+หลังรอบแรก ใช้คำสั่งเดียวอัปเดตทุกแหล่ง และดูว่าข้อมูลถึงวันไหน:
+
+```bash
+uv run --env-file .env qts daily
+uv run --env-file .env qts status
+```
+
+ให้ Mac รันเองทุกวันโดยไม่ต้องเปิด Terminal: [docs/runbooks/schedule.md](docs/runbooks/schedule.md)
+
 `qts weekly` รวมสองคำสั่งแรก ถ้ามีจำนวนหุ้นที่รออนุมัติ ดูวิธีใน [data/reference](data/reference/README.md)
 
 **วิธีหยุด:** กด `Ctrl+C` เพื่อหยุดเว็บและ API ส่วน Postgres ยังทำงานต่อ หยุดด้วย `docker compose stop` (ข้อมูลยังอยู่)
