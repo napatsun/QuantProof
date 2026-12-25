@@ -1,14 +1,16 @@
 """Company reports of the S&P 500 (spec 03, section 3.6)."""
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
+from app.db.approvals import Approval, add
 from app.db.write import upsert
 from sqlalchemy import Connection, text
 
 from pipelines.jobs._runs import FAILED, PARTIAL, JobError, Run, recorded
-from pipelines.providers.sec_edgar import HELD, Draft, Result, SecEdgar
+from pipelines.providers.sec_edgar import HELD, WAITING, Draft, Result, SecEdgar
 
 JOB = "sec"
 MEMBERS = """
@@ -18,6 +20,9 @@ MEMBERS = """
       AND (m.valid_to IS NULL OR m.valid_to >= :today)
     ORDER BY i.symbol
 """
+# About `note`, the note of `shares_outstanding`: empty, or still the number of the last approval.
+WAITS = "(note ->> 'empty' = ANY(:held) OR note -> 'warnings' @> CAST(:waiting AS jsonb))"
+WAITS_VALUES = {"held": list(HELD), "waiting": json.dumps([{"code": WAITING}])}
 
 
 @dataclass
@@ -26,6 +31,8 @@ class Outcome:
     unread: dict[str, str]
     """Symbols that keep the values they had, with the reason."""
     drafts: list[Draft]
+    approved: list[Approval]
+    """What the cover of a new report approved in this run."""
     classes_changed: list[str]
     moved: list[str]
     """Symbols with another CIK than before, maybe a new holding company."""
@@ -55,6 +62,7 @@ def ingest_sec(connection: Connection, provider: SecEdgar, today: date) -> Outco
         run=run,
         unread=dict(sorted(result.unread.items())),
         drafts=[row.draft for row in rows if row.draft],
+        approved=[row.new_approval for row in rows if row.new_approval],
         classes_changed=[row.symbol for row in rows if _empty(row.columns) == "CLASSES_CHANGED"],
         moved=[row.symbol for row in rows if known.get(row.symbol, row.cik) != row.cik],
     )
@@ -70,6 +78,7 @@ def _save(connection: Connection, result: Result, ids: dict[str, int]) -> None:
     columns = ["instrument_id", *result.rows[0].columns]
     rows = [(ids[row.symbol], *row.columns.values()) for row in result.rows]
     upsert(connection, "fundamentals", columns, rows, key=["instrument_id", "as_of", "source"])
+    add(connection, [row.new_approval for row in result.rows if row.new_approval])
     connection.execute(
         text(
             "UPDATE instruments SET provider_ids = provider_ids || "
@@ -84,12 +93,12 @@ def count_waiting(connection: Connection, today: date) -> int:
     """How many members have a share count in their newest report that waits for the owner."""
     count: int = connection.execute(
         text(
-            f"SELECT count(*) FROM ({MEMBERS}) m WHERE ("  # noqa: S608 - a constant
-            "SELECT f.notes -> 'shares_outstanding' ->> 'empty' FROM fundamentals f "
+            f"SELECT count(*) FROM ({MEMBERS}) m CROSS JOIN LATERAL ("  # noqa: S608 - a constant
+            "SELECT f.notes -> 'shares_outstanding' AS note FROM fundamentals f "
             "WHERE f.instrument_id = m.id AND f.source = 'sec_edgar' "
-            "ORDER BY f.as_of DESC LIMIT 1) = ANY(:held)"
+            f"ORDER BY f.as_of DESC LIMIT 1) n WHERE {WAITS}"
         ),
-        {"today": today, "held": list(HELD)},
+        {"today": today, **WAITS_VALUES},
     ).scalar_one()
     return count
 
@@ -107,6 +116,12 @@ def report(outcome: Outcome, say: Callable[[str], None]) -> None:
         say(
             f"other share classes, check sec_share_classes.csv: {' '.join(outcome.classes_changed)}"
         )
+    for one in outcome.approved:
+        say(f"{one.symbol}: the share count is approved automatically, check it")
+        say(f"  cover: {one.cover_shares:,.0f}, used: {one.use_shares:,.0f}")
+        say(f"  how: {one.method}")
+        say(f"  report: {one.url}")
+        say(f"  to take it back: qts shares revoke {one.symbol}")
     for draft in outcome.drafts:
         proposed = "NOT FOUND" if draft.proposed is None else f"{draft.proposed:,.0f}"
         say(f"{draft.symbol}: the share count waits for your approval")
@@ -114,4 +129,4 @@ def report(outcome: Outcome, say: Callable[[str], None]) -> None:
         say(f"  proposed: {proposed}")
         say(f"  how: {draft.method}")
         say(f"  report: {draft.url}")
-        say(f"  draft, complete it before you add it: {draft.csv()}")
+        say(f"  to approve it: qts shares approve {draft.symbol}")

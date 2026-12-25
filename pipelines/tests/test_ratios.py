@@ -154,6 +154,31 @@ def test_reasons_and_warnings_of_the_report_follow() -> None:
 
 
 @pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (Change("split", date(2026, 7, 19), 4), None),  # the approved cover has it already
+        (Change("split", date(2026, 7, 20), 4), "SPLIT_AFTER_APPROVAL"),
+        (Change("split", date(2026, 8, 3), 4), "SPLIT_AFTER_APPROVAL"),
+        (Change("split", NOV_13, 4), "SPLIT_AFTER_APPROVAL"),  # not multiplied by 4
+        (Change("stock_dividend", NOV_13, 1.05), "SPLIT_AFTER_APPROVAL"),
+        (Change("split", date(2026, 11, 17), 4), None),  # not yet
+        (Change("spin_off", date(2026, 8, 3), 0.25), None),
+    ],
+)
+def test_a_split_while_the_last_approval_is_used(change: Change, reason: str | None) -> None:
+    code = "SHARES_WAIT_FOR_APPROVAL"
+    waiting = {"code": code, "args": {"shares": 100 * M, "as_of": "2026-07-20", "accession": "1"}}
+    names = "shares_outstanding", "class_shares", "pb"
+    notes = {name: {"warnings": [waiting]} for name in names}
+    values = one(Price(NOV_16, 75), change, notes=notes)
+    for name in ("market_cap", "class_market_cap", "pb"):
+        if reason:
+            assert values.notes[name] == {"empty": reason}
+        else:
+            assert values.notes[name] == {"warnings": [waiting]}
+
+
+@pytest.mark.parametrize(
     ("other", "column", "reason"),
     [
         ({"eps_ttm": 0.0}, "pe_ttm", "EPS_NOT_POSITIVE"),

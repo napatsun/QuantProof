@@ -2,11 +2,13 @@
 
 import json
 from collections.abc import Callable
-from datetime import date
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from app.db.approvals import OWNER, Approval, add_missing, read
 from sqlalchemy import Engine, text
 
 from pipelines.cli import main
@@ -17,11 +19,12 @@ from pipelines.jobs.reference import ingest_reference
 from pipelines.jobs.sec import Outcome, count_waiting, ingest_sec, report
 from pipelines.providers import usdthb
 from pipelines.providers._http import SourceError
-from pipelines.providers.sec_edgar import Files, ReferenceFileError, SecEdgar, read_reference
+from pipelines.providers.sec_edgar import Files, SecEdgar
 from pipelines.providers.sec_edgar import _client as client
 from pipelines.tests.test_official_sources import ecb, fed, treasury
 
 TODAY = date(2026, 12, 25)
+NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 EMAIL = "tester@example.invalid"
 
 
@@ -228,6 +231,7 @@ class Sec:
         self.symbols: dict[str, int] = {}
         self.cover: dict[int, tuple[str, str]] = {}
         self.broken: dict[int, Exception] = {}
+        self.covers: dict[int, str] = {}
         self.asked: list[str] = []
         self.days = {"EntityCommonStockSharesOutstanding": "2026-10-20"}
 
@@ -263,6 +267,8 @@ class Sec:
                 "primaryDocument": ["tw.htm"],
             }
             return json.dumps({"filings": {"recent": recent}}).encode()
+        if url.endswith("tw.htm") and cik in self.covers:
+            return f"<html><p>{self.covers[cik]}</p></html>".encode()
         if "companyfacts" not in url:
             raise client.NotFoundError("status 404")
         groups: dict[str, Any] = {"us-gaap": {}, "dei": {}}
@@ -291,10 +297,12 @@ def sec(database: Engine, tmp_path: Path) -> Sec:
 
 @pytest.fixture
 def ingest(database: Engine, sec: Sec, tmp_path: Path) -> Callable[..., Outcome]:
-    def run(*approvals: dict[str, str]) -> Outcome:
+    def run(*approvals: Approval) -> Outcome:
         files = Files(sec, tmp_path / "cache", max_age=0)
         with one_at_a_time(database) as connection:
-            return ingest_sec(connection, SecEdgar(files, [], list(approvals)), TODAY)
+            add_missing(connection, approvals)
+            connection.commit()
+            return ingest_sec(connection, SecEdgar(files, [], read(connection)), TODAY)
 
     return run
 
@@ -368,27 +376,40 @@ def test_the_warning_about_other_owners_goes_to_every_ratio(
         assert "NONCONTROLLING_MAY_BE_INCLUDED" in codes, name
 
 
-def approval(accession: str, cover: str, use: str, **more: str) -> dict[str, str]:
-    row = {"symbol": "ONE", "accession": accession, "cover_shares": cover, "use_shares": use}
-    rest = {"ratios": "ok", "unvested_shares": "", "other_day": "", "reason": "x"}
-    return {**row, **rest, "approved_at": "2026-10-30", **more}
+def approval(accession: str, cover: float, use: float, **more: Any) -> Approval:
+    one = Approval(
+        symbol="ONE",
+        accession=accession,
+        cover_shares=cover,
+        cover_as_of=date(2026, 7, 20),
+        use_shares=use,
+        method="x",
+        url="u",
+        decided_by=OWNER,
+        decided_at=datetime(2026, 10, 30, tzinfo=UTC),
+    )
+    return replace(one, **more)
 
 
-def test_a_held_count_waits_and_the_other_values_stay(
+def waiting(engine: Engine) -> int:
+    with engine.connect() as connection:
+        return count_waiting(connection, TODAY)
+
+
+def test_a_held_count_waits_with_the_last_number(
     database: Engine, sec: Sec, ingest: Callable[..., Outcome]
 ) -> None:
     sec.add("ONE", 1, 120, TreasuryStockCommonShares=21)
-    old = approval("0-25-9", "118", "98")
-    outcome = ingest(old)
+    outcome = ingest(approval("0-25-9", 118, 98))
     row, *_ = query(database, FUNDAMENTALS)
-    assert (row.shares_outstanding, row.class_shares) == (None, None)
-    assert (row.eps_ttm, row.roe, row.debt_to_equity) == (2, 0.2, 0.5)
+    assert (row.shares_outstanding, row.class_shares) == (98, 98)
+    assert (row.shares_as_of, row.eps_ttm, row.roe) == (date(2026, 10, 20), 2, 0.2)
     note = row.notes["shares_outstanding"]
-    assert (note["empty"], note["cover"], note["average"]) == ("APPROVAL_EXPIRED", 120, 100)
-    assert note["last_approved"]["shares"] == 98  # to look at, never used
-    assert row.notes["pb"] == {"empty": "APPROVAL_EXPIRED"}
-    with database.connect() as connection:
-        assert count_waiting(connection, TODAY) == 1
+    assert (note["cover"], note["average"], note["proposed"]) == (120, 100, None)
+    assert "empty" not in note
+    for name in ("shares_outstanding", "class_shares", "pb"):
+        assert [w["code"] for w in row.notes[name]["warnings"]] == ["SHARES_WAIT_FOR_APPROVAL"]
+    assert waiting(database) == 1
 
     lines: list[str] = []
     report(outcome, lines.append)
@@ -396,33 +417,27 @@ def test_a_held_count_waits_and_the_other_values_stay(
     assert "cover: 120 (+20.0% from the average 100)" in shown
     # The treasury shares are of the balance sheet, not of the day of the cover.
     assert "proposed: NOT FOUND" in shown
-    assert "98" not in shown
     assert "https://www.sec.gov/Archives/edgar/data/1/0261/tw.htm" in shown
+    assert "qts shares approve ONE" in shown
 
-    assert not ingest(old, approval("0-26-1", "120", "99")).drafts
+    assert not ingest(approval("0-26-1", 120, 99)).drafts
     row, *_ = query(database, FUNDAMENTALS)
-    assert row.shares_outstanding == 99
-    with database.connect() as connection:
-        assert count_waiting(connection, TODAY) == 0
+    assert (row.shares_outstanding, "shares_outstanding" in row.notes) == (99, False)
+    assert waiting(database) == 0
 
 
-def test_a_draft_row_is_refused_until_it_is_complete(
-    sec: Sec, ingest: Callable[..., Outcome], tmp_path: Path
+@pytest.mark.parametrize("last", [None, approval("0-25-9", 100, 90)])
+def test_a_held_count_is_empty_without_a_number_that_can_be_right(
+    database: Engine, sec: Sec, ingest: Callable[..., Outcome], last: Approval | None
 ) -> None:
     sec.add("ONE", 1, 120)
-    (draft,) = ingest(approval("0-25-9", "118", "118")).drafts
-    assert draft.proposed == 120
-    source = cli.REFERENCE / "sec_share_approvals.csv"
-    header, *rows = source.read_text(encoding="utf-8").splitlines()
-    names = ("sec_share_classes.csv", "sec_share_approvals.csv")
-    (tmp_path / names[0]).write_bytes((cli.REFERENCE / names[0]).read_bytes())
-    file = tmp_path / names[1]
-    file.write_text("\n".join([header, *rows, draft.csv()]), encoding="utf-8")
-    with pytest.raises(ReferenceFileError, match="the row of ONE"):
-        read_reference(tmp_path)
-    assert len(draft.csv().split(",")) == len(header.split(","))
-    file.write_text("\n".join([header, *rows]), encoding="utf-8")
-    assert len(read_reference(tmp_path)[1]) == len(rows)
+    ingest(*([last] if last else []))
+    row, *_ = query(database, FUNDAMENTALS)
+    reason = "APPROVAL_EXPIRED" if last else "FAR_FROM_AVERAGE"
+    assert (row.shares_outstanding, row.class_shares, row.debt_to_equity) == (None, None, 0.5)
+    assert row.notes["shares_outstanding"]["empty"] == reason
+    assert row.notes["pb"] == {"empty": reason}
+    assert waiting(database) == 1
 
 
 def test_the_same_day_treasury_shares_are_proposed(
@@ -430,9 +445,59 @@ def test_the_same_day_treasury_shares_are_proposed(
 ) -> None:
     sec.add("ONE", 1, 120, TreasuryStockCommonShares=19)
     sec.days["TreasuryStockCommonShares"] = "2026-10-20"
-    (draft,) = ingest(approval("0-25-9", "118", "98")).drafts
+    (draft,) = ingest(approval("0-25-9", 118, 98)).drafts
     assert draft.proposed == 101
     assert "on the same day" in draft.method
+
+
+COVER = (
+    "The number of shares outstanding as of October 20, 2026 was 120,000 (which number includes "
+    "20,000 issued shares held by the registrant)."
+)
+
+
+@pytest.fixture
+def covered(sec: Sec) -> Sec:
+    """The cover of ONE says which shares to leave out."""
+    sec.add("ONE", 1, 120_000, WeightedAverageNumberOfSharesOutstandingBasic=100_100)
+    sec.covers[1] = COVER
+    return sec
+
+
+def test_the_cover_approves_once(
+    database: Engine, covered: Sec, ingest: Callable[..., Outcome]
+) -> None:
+    outcome = ingest()
+    assert (outcome.drafts, len(outcome.approved)) == ([], 1)
+    command = (
+        "SELECT decision, decided_by, accession, cover_shares, use_shares FROM share_approvals"
+    )
+    stored = [("approved", "system", "0-26-1", 120_000, 100_000)]
+    assert [tuple(row) for row in query(database, command)] == stored
+    first = query(database, FUNDAMENTALS)
+    row = first[0]
+    assert (row.shares_outstanding, waiting(database)) == (100_000, 0)
+    (told,) = row.notes["shares_outstanding"]["warnings"]
+    assert told["code"] == "SHARES_AUTO_APPROVED"
+    assert told["args"]["url"].endswith("/tw.htm")
+    assert row.notes["pb"]["warnings"] == [told]
+    asked = len([url for url in covered.asked if url.endswith("tw.htm")])
+    assert not ingest().approved
+    assert [tuple(row) for row in query(database, command)] == stored
+    assert query(database, FUNDAMENTALS) == first
+    assert len([url for url in covered.asked if url.endswith("tw.htm")]) == asked == 1
+
+
+def test_a_cover_that_cannot_be_read_now_only_waits(
+    database: Engine, covered: Sec, ingest: Callable[..., Outcome]
+) -> None:
+    del covered.covers[1]
+    outcome = ingest()
+    assert outcome.run.status == "succeeded"
+    (draft,) = outcome.drafts
+    assert "could not be read" in draft.method
+    covered.covers[1] = COVER
+    assert len(ingest().approved) == 1
 
 
 @pytest.mark.parametrize("status", [403, 429])
@@ -481,7 +546,7 @@ def test_a_symbol_that_left_the_list_keeps_its_cik(
 
 
 def test_sec_needs_members(database: Engine, tmp_path: Path) -> None:
-    provider = SecEdgar(Files(Sec(), tmp_path), [], [])
+    provider = SecEdgar(Files(Sec(), tmp_path), [])
     with one_at_a_time(database) as connection, pytest.raises(JobError, match="ingest reference"):
         ingest_sec(connection, provider, TODAY)
 
@@ -497,7 +562,9 @@ def commands(database: Engine, sec: Sec, monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(cli, "get_engine", lambda: database)
     monkeypatch.setattr(cli, "make_fetch", lambda _: sec)
     monkeypatch.setattr(cli, "Files", lambda f, _: Files(f, tmp_path / "cache", max_age=0))
-    monkeypatch.setattr(cli, "read_reference", lambda _: ([], []))
+    monkeypatch.setattr(cli, "read_classes", lambda _: [])
+    monkeypatch.setattr(cli, "read_approvals", lambda _: [])
+    monkeypatch.setattr(cli, "_now", lambda: NOW)
     monkeypatch.setattr(cli, "_today", lambda: TODAY)
     return sec
 
@@ -552,9 +619,10 @@ def test_weekly_goes_on_after_a_failure(
     monkeypatch.setattr(cli, "REFERENCE", tmp_path)
     (tmp_path / "sp500.csv").write_text(HEADER + "\n")
     assert main(["weekly"]) == 1
-    assert [run[:3] for run in runs(database)[-3:]] == [
+    assert [run[:3] for run in runs(database)[-4:]] == [
         ("reference", "wikipedia", "failed"),
         ("reference", "manual", "failed"),
+        ("approvals", "manual", "succeeded"),
         ("sec", "sec_edgar", "succeeded"),
     ]
 

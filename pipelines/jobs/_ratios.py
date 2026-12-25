@@ -8,6 +8,8 @@ from datetime import date, timedelta
 from itertools import pairwise
 from typing import Any
 
+WAITING = "SHARES_WAIT_FOR_APPROVAL"  # a warning of the report, see its `hold`
+
 type Json = dict[str, Any]
 
 BETA_RETURNS = 252
@@ -131,10 +133,26 @@ def _class_value(listing: Listing, column: str = "class_shares") -> _Part:
         return _Part(reason=_reason(report, column))
     if price is None:
         return _Part(reason="NO_PRICE")
+    if reason := _changed_since_approval(listing, column):
+        return _Part(reason=reason)
     factor = share_factor(report, price, listing.changes)
     if factor.value is None:
         return factor
     return _Part(report[column] * factor.value * price.close)
+
+
+def _changed_since_approval(listing: Listing, column: str) -> str | None:
+    """While a new count waits, that of the last approval is used. A split since the day of that
+    cover makes it wrong, and it is not known if the day of the approval saw it."""
+    assert listing.price is not None  # noqa: S101 - the caller checked it
+    for warning in _warnings(listing, column):
+        if warning["code"] != WAITING:
+            continue
+        first = date.fromisoformat(warning["args"]["as_of"])
+        for change in listing.changes:
+            if change.type != "spin_off" and first <= change.ex_date <= listing.price.day:
+                return "SPLIT_AFTER_APPROVAL"
+    return None
 
 
 def _whole(listing: Listing, company: Sequence[Listing], classes: Mapping[str, _Part]) -> _Part:

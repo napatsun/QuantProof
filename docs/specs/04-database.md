@@ -110,6 +110,26 @@ CREATE TABLE fundamentals (                 -- ค่าจากงบล้ว
   PRIMARY KEY (instrument_id, as_of, source)
 );
 
+CREATE TABLE share_approvals (              -- การอนุมัติจำนวนหุ้น เพิ่มแถวได้อย่างเดียว (03 ข้อ 3.6)
+  id            bigserial PRIMARY KEY,
+  instrument_id integer NOT NULL REFERENCES instruments(id),
+  decision      text NOT NULL CHECK (decision IN ('approved','revoked')),
+  decided_by    text NOT NULL CHECK (decided_by IN ('owner','system')),
+  decided_at    timestamptz NOT NULL DEFAULT now(),
+  accession     text NOT NULL,              -- งบที่ตัดสิน
+  cover_shares  double precision NOT NULL,  -- จำนวนบนหน้าปก
+  cover_as_of   date NOT NULL,              -- วันที่บนหน้าปก
+  use_shares    double precision NOT NULL CHECK (use_shares > 0), -- จำนวนที่ใช้
+  ratios        text NOT NULL DEFAULT 'ok' CHECK (ratios IN ('ok','after_merger')),
+  unvested_shares double precision,         -- มีค่า = เตือน
+  other_day     date,                       -- วันของจำนวนที่หัก ถ้าไม่ใช่วันเดียวกับหน้าปก
+  method        text NOT NULL,              -- วิธีคิดหรือเหตุผล
+  url           text NOT NULL,              -- ลิงก์งบใน SEC
+  CHECK (use_shares <= cover_shares),
+  CHECK (decision = 'approved' OR decided_by = 'owner')
+);
+CREATE INDEX ON share_approvals (instrument_id);
+
 CREATE TABLE valuations_latest (            -- ค่าที่ผสมราคา คำนวณใหม่ได้เสมอ
   instrument_id integer PRIMARY KEY REFERENCES instruments(id),
   as_of date NOT NULL,
@@ -134,13 +154,14 @@ CREATE TABLE corporate_events (
   UNIQUE (instrument_id, type, event_date)
 );
 
-CREATE TABLE data_gaps (                    -- งวดปันผลที่อาจขาด (03 ข้อ 3.5)
+CREATE TABLE data_gaps (                    -- งวดปันผลที่อาจขาด และวันที่ไม่มีราคา (03 ข้อ 3.4–3.5)
   instrument_id integer NOT NULL REFERENCES instruments(id),
-  kind text NOT NULL CHECK (kind IN ('dividend')),
+  kind text NOT NULL CHECK (kind IN ('dividend','price')),
   gap_start date NOT NULL, gap_end date NOT NULL,
   missing_count smallint NOT NULL,
   source text NOT NULL,
   detected_at timestamptz NOT NULL DEFAULT now(),
+  attempts smallint NOT NULL DEFAULT 0,     -- ผ่านรอบขอซ้ำมาแล้วกี่รอบ ใช้กับ price
   PRIMARY KEY (instrument_id, kind, gap_start)
 );
 
@@ -434,6 +455,10 @@ CREATE TRIGGER trials_no_truncate BEFORE TRUNCATE ON trials
 CREATE TRIGGER forward_append_only BEFORE UPDATE OR DELETE ON forward_signals
   FOR EACH ROW EXECUTE FUNCTION reject_change();
 CREATE TRIGGER forward_no_truncate BEFORE TRUNCATE ON forward_signals
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_change();
+CREATE TRIGGER share_approvals_append_only BEFORE UPDATE OR DELETE ON share_approvals
+  FOR EACH ROW EXECUTE FUNCTION reject_change();
+CREATE TRIGGER share_approvals_no_truncate BEFORE TRUNCATE ON share_approvals
   FOR EACH STATEMENT EXECUTE FUNCTION reject_change();
 ```
 

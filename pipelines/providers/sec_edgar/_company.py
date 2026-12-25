@@ -1,12 +1,21 @@
 """All values of one company: the API first, then the reports that it does not have."""
 
 import copy
-from datetime import date
+from datetime import date, datetime
+
+from app.db.approvals import Decisions
 
 from pipelines.providers.sec_edgar import _facts as facts
 from pipelines.providers.sec_edgar import _reports as reports
 from pipelines.providers.sec_edgar import _rules as rules
-from pipelines.providers.sec_edgar._client import Files, NotFoundError, since_report
+from pipelines.providers.sec_edgar._client import (
+    FetchError,
+    Files,
+    NotFoundError,
+    link,
+    since_report,
+)
+from pipelines.providers.sec_edgar._cover import NOT_READ, Cover, plain_text, read_cover
 from pipelines.providers.sec_edgar._facts import Json
 from pipelines.providers.sec_edgar._rules import Row
 
@@ -17,7 +26,9 @@ class NoReportError(Exception):
     """The company has never filed a 10-K or a 10-Q."""
 
 
-def values(files: Files, symbol: str, cik: int, classes: list[Row], approvals: list[Row]) -> Json:
+def values(
+    files: Files, symbol: str, cik: int, classes: list[Row], decisions: Decisions, now: datetime
+) -> Json:
     """The values of one symbol after all rules. An empty value has a `reason`."""
     api, filings = files.facts(cik), files.filings(cik)
     old = PREDECESSORS.get(symbol)
@@ -31,14 +42,22 @@ def values(files: Files, symbol: str, cik: int, classes: list[Row], approvals: l
     if found["equity"]["name"] == facts.EQUITY[1]:
         found["equity"]["lines"] = equity_lines(files, api, filings[0], found["equity"]["end"])
     known = [row for row in classes if int(row["cik"]) == cik]
-    accession = filings[0]["accn"] if filings else ""
+    accession, url = (filings[0]["accn"], link(filings[0])) if filings else ("", "")
+
+    def read(count: float, day: date) -> Cover:
+        try:
+            return read_cover(plain_text(files.text(filings[0])), count, day)
+        except FetchError:  # the owner can still decide, and the next run asks again
+            return Cover(NOT_READ)
+
     count, equity = rules.shares(found, symbol, known), rules.parent_equity(found)
     return {
         "filing": filings[0] if filings else None,
         "last_filing": (filings or files.filings(old or cik))[0],
         "treasury": found["shares"]["treasury"],
         "treasury_as_of": found["shares"]["treasury_as_of"],
-        "shares": rules.hold(count, symbol, accession, approvals),
+        "one_class": count.get("company") == count.get("symbol"),
+        "shares": rules.hold(count, symbol, rules.Report(accession, url, now), decisions, read),
         "eps": rules.eps(found, symbol, known),
         "equity": equity,
         "debt": rules.debt(found),

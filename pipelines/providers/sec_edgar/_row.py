@@ -4,11 +4,14 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from app.db.approvals import Approval
+
 from pipelines.providers.sec_edgar._client import link
+from pipelines.providers.sec_edgar._cover import AMBIGUOUS, FOUND, NOT_READ, NOTHING, Cover
 from pipelines.providers.sec_edgar._facts import Json
 from pipelines.providers.sec_edgar._rules import FAR, warning
 
-HELD = ("FAR_FROM_AVERAGE", "APPROVAL_EXPIRED")  # waits for a row in sec_share_approvals.csv
+HELD = ("FAR_FROM_AVERAGE", "APPROVAL_EXPIRED", "APPROVAL_REVOKED")  # empty until the owner decides
 AFTER_MERGER = "SHARES_AFTER_MERGER"
 DEBT_WARNING = "DEBT_MAY_BE_INCOMPLETE"  # on every value: 2 of 26 were wrong in decision 0006
 
@@ -20,6 +23,7 @@ class Draft:
     symbol: str
     accession: str
     cover: float
+    as_of: date
     average: float | None
     proposed: float | None
     """None if this report does not say how many shares to leave out."""
@@ -35,12 +39,6 @@ class Draft:
             return "the average is in another unit"
         return f"{times - 1:+.1%} from the average {self.average:,.0f}"
 
-    def csv(self) -> str:
-        """A row without its date, so that the file is refused until the owner has filled it in."""
-        use = "" if self.proposed is None else f"{self.proposed:.0f}"
-        cells = [self.symbol, self.accession, f"{self.cover:.0f}", use, "", "", "", "", self.url]
-        return ",".join([*cells, ""])
-
 
 @dataclass(frozen=True)
 class Fundamentals:
@@ -49,6 +47,8 @@ class Fundamentals:
     columns: dict[str, Any]
     """The columns of the table, without the instrument."""
     draft: Draft | None
+    new_approval: Approval | None = None
+    """What the cover of this report approved, to be stored with the row."""
 
 
 def make(symbol: str, cik: int, found: Json) -> Fundamentals:
@@ -82,16 +82,22 @@ def make(symbol: str, cik: int, found: Json) -> Fundamentals:
     if "value" in debt:
         debt = {**debt, "warnings": [warning(DEBT_WARNING), *debt["warnings"]]}
     details: Json = {}
+    waits = None
     if shares.get("held"):
         last = shares["last"]
+        waits = draft(symbol, found)
         details = {
-            "cover": shares["symbol"],
-            "average": shares["compare"],
+            "cover": waits.cover,
+            "cover_as_of": str(waits.as_of),
+            "average": waits.average,
+            "proposed": waits.proposed,
+            "method": waits.method,
+            "url": waits.url,
             "last_approved": last
             and {
-                "shares": float(last["use_shares"]),
-                "accession": last["accession"],
-                "approved_at": last["approved_at"],
+                "shares": last.use_shares,
+                "accession": last.accession,
+                "approved_at": str(last.decided_at.date()),
             },
         }
     apart = found["cover_to_balance"]
@@ -126,7 +132,7 @@ def make(symbol: str, cik: int, found: Json) -> Fundamentals:
         notes["pb"] = {"empty": shares["reason"]}
     elif warnings := merged(shares, common):
         notes["pb"] = {"warnings": warnings}
-    return Fundamentals(symbol, cik, columns, draft(symbol, found) if shares.get("held") else None)
+    return Fundamentals(symbol, cik, columns, waits, shares.get("new_approval"))
 
 
 def merged(*parts: Json) -> list[Json]:
@@ -138,28 +144,47 @@ def merged(*parts: Json) -> list[Json]:
 
 
 def draft(symbol: str, found: Json) -> Draft:
-    """Only numbers of this report. A number of an older one is never used again."""
+    """Only numbers of this report. A number of an older one is never proposed."""
     shares, filing = found["shares"], found["filing"]
-    cover, average, last = shares["symbol"], shares["compare"], shares["last"]
+    cover, average, last = shares["cover"], shares["compare"], shares["last"]
+    seen: Cover = shares["seen"]
     treasury = found["treasury"] if found["treasury_as_of"] == shares["as_of"] else None
-    kept = last and last["use_shares"] == last["cover_shares"]
     proposed = None
-    if kept:
+    if seen.state == FOUND:
+        proposed = cover - (seen.left_out or 0)
+        method = f"the cover says: {seen.words}"
+    elif last and last.use_shares == last.cover_shares:
         proposed = cover
-        method = f"the cover as it is, like the approval of {last['accession']}"
-        if last["unvested_shares"]:
+        method = f"the cover as it is, like the approval of {last.accession}"
+        if last.unvested_shares:
             method += "; the number of unvested shares was NOT FOUND, read it in the report"
-        if last["ratios"] == "after_merger":
+        if last.ratios == "after_merger":
             method += "; check if this report is of after the merger"
     elif (
         treasury
         and average
-        and shares["company"] == cover  # one class
+        and found["one_class"]
         and abs((cover - treasury) / average - 1) <= FAR
         and cover > average
     ):
         proposed = cover - treasury
         method = f"the cover without {treasury:.0f} shares held by the company on the same day"
     else:
-        method = "NOT FOUND: this report does not give a number to leave out, read its text"
-    return Draft(symbol, filing["accn"], cover, average, proposed, method, link(filing))
+        method = f"NOT FOUND: {NO_PROPOSAL[seen.state]}, read the report"
+    return Draft(
+        symbol=symbol,
+        accession=filing["accn"],
+        cover=cover,
+        as_of=date.fromisoformat(shares["as_of"]),
+        average=average,
+        proposed=proposed,
+        method=method,
+        url=link(filing),
+    )
+
+
+NO_PROPOSAL = {
+    NOTHING: "the cover does not say that shares are left out",
+    AMBIGUOUS: "the words of the cover are not clear",
+    NOT_READ: "the cover could not be read",
+}

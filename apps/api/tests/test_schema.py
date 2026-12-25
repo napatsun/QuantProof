@@ -53,8 +53,8 @@ def test_migrations_make_the_schema_of_spec_04(empty_database: Engine, database:
     with empty_database.begin() as connection:
         connection.exec_driver_sql(spec_sql(), execution_options={"no_parameters": True})
     expected, actual = schema(empty_database), schema(database)
-    assert len({row[0] for row in expected["columns"]}) == spec_sql().count("CREATE TABLE") == 35
-    assert len(expected["triggers"]) == 4
+    assert len({row[0] for row in expected["columns"]}) == spec_sql().count("CREATE TABLE") == 36
+    assert len(expected["triggers"]) == 6
     for part in CATALOG:
         assert actual[part] == expected[part], part
 

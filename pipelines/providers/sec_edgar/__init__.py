@@ -5,12 +5,15 @@ from pipelines.providers.sec_edgar._provider import (
     ReferenceFileError,
     Result,
     SecEdgar,
-    read_reference,
+    read_approvals,
+    read_classes,
 )
 from pipelines.providers.sec_edgar._row import HELD, Draft, Fundamentals
+from pipelines.providers.sec_edgar._rules import WAITING
 
 __all__ = [
     "HELD",
+    "WAITING",
     "Draft",
     "Files",
     "Fundamentals",
@@ -18,5 +21,6 @@ __all__ = [
     "Result",
     "SecEdgar",
     "make_fetch",
-    "read_reference",
+    "read_approvals",
+    "read_classes",
 ]
