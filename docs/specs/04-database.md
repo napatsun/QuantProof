@@ -21,7 +21,7 @@ CREATE TABLE instruments (
   lot_size      integer NOT NULL DEFAULT 1,
   is_demo       boolean NOT NULL DEFAULT false,
   is_active     boolean NOT NULL DEFAULT true,
-  sources       text[] NOT NULL DEFAULT '{}', -- ที่มาของชื่อและ sector เช่น {wikipedia}
+  sources       text[] NOT NULL DEFAULT '{}', -- ที่มาของชื่อและ sector เช่น {wikipedia}, {manual}
   UNIQUE (market, symbol)
 );
 
@@ -49,7 +49,7 @@ CREATE TABLE prices_daily (
   adj_close  double precision NOT NULL CHECK (adj_close > 0),
   volume     bigint,
   source     text NOT NULL,                 -- alpaca, synthetic (03 ข้อ 1)
-  quality_flag smallint NOT NULL DEFAULT 0,
+  quality_flag smallint NOT NULL DEFAULT 0, -- 1 = open/close นอกช่วง, 2 = กระโดดเกิน 50%, 3 = ทั้งคู่
   PRIMARY KEY (instrument_id, date),
   CHECK (high >= low)
 );
@@ -125,7 +125,8 @@ CREATE TABLE valuations_latest (            -- ค่าที่ผสมรา
 CREATE TABLE corporate_events (
   id bigserial PRIMARY KEY,
   instrument_id integer NOT NULL REFERENCES instruments(id),
-  type text NOT NULL CHECK (type IN ('earnings','ex_dividend','dividend_pay','split')),
+  type text NOT NULL CHECK (type IN
+                ('earnings','ex_dividend','dividend_pay','split','spin_off','stock_dividend')),
   event_date date NOT NULL,
   amount double precision, currency char(3),
   is_estimated boolean NOT NULL DEFAULT false,
@@ -153,6 +154,15 @@ CREATE TABLE sentiment_daily (
   PRIMARY KEY (is_demo, kind, date)
 );
 ```
+
+### `amount` ใน `corporate_events`
+
+| `type` | `amount` |
+|---|---|
+| `ex_dividend`, `dividend_pay` | เงินต่อหุ้นตามที่แหล่งให้ รวมทุกรายการของวันเดียวกัน |
+| `split` | หุ้นใหม่ต่อหุ้นเดิม (4:1 = 4, รวมหุ้น 1:10 = 0.1) หลายรายการในวันเดียวคูณกัน `currency` ว่าง |
+| `spin_off` | หุ้นของบริษัทใหม่ต่อหุ้นเดิม `currency` ว่าง |
+| `stock_dividend` | หุ้นหลังจ่ายต่อหุ้นก่อนจ่าย (จ่าย 5% = 1.05) `currency` ว่าง |
 
 ### คอลัมน์ของงบจาก SEC
 หลักฐานของคลาสและการอนุมัติอยู่ใน `data/reference/` (03 ข้อ 5) ไม่มีตารางแยก

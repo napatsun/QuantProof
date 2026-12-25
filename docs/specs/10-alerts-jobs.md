@@ -122,15 +122,20 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 9. แหล่งหนึ่งล้มเหลวหรือหมดเวลาต้องไม่ทำให้ขั้นของแหล่งอื่นล้ม
 10. **ทุกแหล่งมีแถวของตัวเองใน `ingest_runs`** บันทึกข้อมูลกับสถานะใน transaction เดียวกัน ล้มเหลวแล้วข้อมูลเดิมยังอยู่ รอบที่ค้างเป็น `running` เพราะถูกปิดกลางคัน ให้รอบถัดไปเปลี่ยนเป็น `failed`
 11. **Exit code:** `0` ครบ, `1` ล้มเหลว, `3` ได้บางส่วน (`partial`) พร้อมพิมพ์ชื่อที่อ่านไม่ได้ รอบถัดไปห้ามถือว่า `partial` คือเสร็จแล้ว
+    **ยกเว้นงานที่ใช้ข้อมูล Alpaca** (`prices`, `btc`, `valuations`, `trial`) ค่าเริ่มต้นและ `ingest_runs.error` มีแค่จำนวนต่อรหัส สถานะ และวันที่ของรอบ symbol, วันที่ของแต่ละรายการ และรหัสที่คิดจากราคาดูได้ด้วย `--details` ซึ่งขึ้นคำเตือนว่าห้ามส่งให้ AI หรือเผยแพร่ และห้ามมีราคาหรือค่าที่คำนวณทั้งสองแบบ
 12. บรรทัดสุดท้ายของ `qts ingest sec` และ `qts weekly` คือจำนวนหุ้นที่รอเจ้าของอนุมัติทุกครั้ง แม้เป็น 0
 13. `SEC_CONTACT_EMAIL` ว่าง: `qts weekly` ข้ามงบพร้อมบอกเหตุผล ส่วน `qts ingest sec` ที่สั่งเองถือว่าล้มเหลว
 
 ```
-qts ingest reference                     # S&P 500 จาก data/reference
+qts ingest reference                     # S&P 500, กองทุน และ BTC จาก data/reference
 qts ingest sec                           # งบจาก SEC EDGAR
 qts ingest rates                         # UST13W
 qts ingest fx                            # USD/THB จาก ECB แล้ว Fed เติมวันที่ ECB ไม่มี
-qts ingest --market US [--since 2026-12-01]   # ราคา ยังไม่ได้ทำ (ส่วนที่ 2B)
+qts ingest prices [--details]            # หุ้นและ ETF, ปันผล, split และงวดที่อาจขาด จาก Alpaca
+qts ingest btc [--details]               # BTC/USD จาก Alpaca
+qts valuations [--details]               # valuations_latest ไม่ใช้เครือข่าย รันหลัง sec และ prices
+qts trial run [--details]                # หุ้น 5 ตัว, SPY และ BTC สองรอบ ในฐานข้อมูลทดลองแยก
+qts trial drop                           # ลบฐานข้อมูลทดลอง
 qts alerts evaluate --market US [--dry-run]
 qts pairs scan --universe SP500
 qts backtest run config.yaml
