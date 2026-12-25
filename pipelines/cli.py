@@ -13,6 +13,7 @@ from quanttouchstone.synthetic import DEFAULT_SEED
 
 from pipelines import demo
 from pipelines.jobs import cli as jobs
+from pipelines.schedule import cli as schedule
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -22,6 +23,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_calibration(commands.add_parser("calibration", help="test the audit on simulated markets"))
     _add_demo(commands.add_parser("demo", help="load the made-up demo data"))
     jobs.add_commands(commands)
+    schedule.add_commands(commands)
     arguments = parser.parse_args(argv)
     if arguments.run is None:
         parser.print_help()
