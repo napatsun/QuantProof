@@ -1129,6 +1129,7 @@ name = "quanttouchstone-pipelines"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "exchange-calendars" },
     { name = "httpx2" },
     { name = "quanttouchstone" },
     { name = "quanttouchstone-api" },
@@ -1139,7 +1140,6 @@ binance-spike = [
     { name = "httpx2", extra = ["ws"] },
 ]
 dev = [
-    { name = "exchange-calendars" },
     { name = "hypothesis" },
     { name = "import-linter" },
     { name = "mypy" },
@@ -1154,6 +1154,7 @@ yfinance = [
 
 [package.metadata]
 requires-dist = [
+    { name = "exchange-calendars", specifier = ">=4.13.4" },
     { name = "httpx2", specifier = ">=2.18.1" },
     { name = "quanttouchstone", editable = "packages/quanttouchstone" },
     { name = "quanttouchstone-api", editable = "apps/api" },
@@ -1162,7 +1163,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 binance-spike = [{ name = "httpx2", extras = ["ws"], specifier = ">=2.18.1" }]
 dev = [
-    { name = "exchange-calendars", specifier = ">=4.13.4" },
     { name = "hypothesis", specifier = ">=6.177.3" },
     { name = "import-linter", specifier = ">=2.18" },
     { name = "mypy", specifier = ">=2.5.0" },

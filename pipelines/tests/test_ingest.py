@@ -552,8 +552,9 @@ def test_weekly_goes_on_after_a_failure(
     monkeypatch.setattr(cli, "REFERENCE", tmp_path)
     (tmp_path / "sp500.csv").write_text(HEADER + "\n")
     assert main(["weekly"]) == 1
-    assert [run[:3] for run in runs(database)[-2:]] == [
+    assert [run[:3] for run in runs(database)[-3:]] == [
         ("reference", "wikipedia", "failed"),
+        ("reference", "manual", "failed"),
         ("sec", "sec_edgar", "succeeded"),
     ]
 
