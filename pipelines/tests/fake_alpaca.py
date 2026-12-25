@@ -31,6 +31,8 @@ class Stock:
     changes: dict[date, dict[str, Any]] = field(default_factory=dict)
     """Other values in the bar of a day."""
     last: date | None = None
+    cents: bool = False
+    """Rounds all prices to cents."""
 
 
 @dataclass
@@ -123,6 +125,7 @@ class Fake:
             close = self.close(symbol, stock, day) * (1 if over else 1.07)
             pending = math.prod(ratio for when, ratio in stock.splits.items() if when > today)
             shown = close * pending * (factor if adjustment == "all" else 1)
+            shown = round(shown, 2) if stock.cents else shown
             bar: dict[str, Any] = {
                 "o": shown,
                 "h": shown * 1.01,

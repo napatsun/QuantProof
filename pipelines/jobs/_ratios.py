@@ -1,6 +1,7 @@
 """Ratios of one company from its report and its price (spec 06, section 3). No database here."""
 
 import math
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -11,6 +12,10 @@ type Json = dict[str, Any]
 
 BETA_RETURNS = 252
 YIELD_DAYS = timedelta(days=365)
+MISMATCH, MISMATCH_PART = 0.002, 0.15  # of the price, and of the larger yield (the owner's choice)
+CENT_ERROR = 0.01 / math.sqrt(12)  # the standard error of a price that is rounded to cents
+CENT_ERRORS = 4  # a smaller difference can be rounding
+SURE_ERRORS = CENT_ERRORS + 2  # a larger one is found in nearly all cases
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class Values:
 
 
 PRICE_FLAGGED: Json = {"code": "PRICE_FLAGGED", "args": {}}
+DIVIDEND_MISMATCH: Json = {"code": "DIVIDEND_MISMATCH", "args": {}}
 
 
 @dataclass(frozen=True)
@@ -269,3 +275,81 @@ def dividend_yield(
         factor = math.prod(change.ratio for change in later)
         total.append(payment.amount / factor if basis == AS_PAID else payment.amount)
     return _Part(math.fsum(total) / price.close)
+
+
+NOT_POSSIBLE = "DIVIDEND_CHECK_NOT_POSSIBLE"
+
+
+def check_dividends(
+    price: Price,
+    prices: Mapping[date, tuple[float, float]],
+    payments: Sequence[Payment],
+    changes: Sequence[Change],
+    basis: str | None,
+) -> str | None:
+    """Do the adjusted prices say that the dividends of the last 365 days are other ones?
+
+    Returns "DIVIDEND_MISMATCH" if they do. Returns NOT_POSSIBLE if the prices are so low that
+    rounding could hide the loss of half of the dividends. None: nothing is wrong.
+
+    `prices` has `close` and `adj_close` of each day. The part `adj_close / close` grows on an
+    ex-date by the dividend. It also changes on the day of a spin-off or a stock dividend, so that
+    day is left out on both sides, with a cash dividend of the same day.
+    """
+    first = price.day - YIELD_DAYS
+    days = sorted(day for day in prices if day <= price.day)
+    pairs = [(before, after) for before, after in pairwise(days) if after > first]
+    others = [change.ex_date for change in changes if change.type != "split"]
+    left_out = [pair for pair in pairs if any(pair[0] < day <= pair[1] for day in others)]
+    kept = [
+        payment
+        for payment in payments
+        if not any(before < payment.ex_date <= after for before, after in left_out)
+    ]
+    ours = dividend_yield(price, kept, changes, basis).value
+    if ours is None:
+        return None
+    used = [pair for pair in pairs if pair not in left_out]
+    theirs = _yield_from_prices(price, prices, used)
+    error = _rounding_error(prices, used) / price.close
+    apart, larger = abs(ours - theirs), max(ours, theirs)
+    if apart > max(MISMATCH, MISMATCH_PART * larger, CENT_ERRORS * error):
+        return "DIVIDEND_MISMATCH"
+    pays = ours > 0 or theirs > MISMATCH
+    return NOT_POSSIBLE if pays and SURE_ERRORS * error >= larger / 2 else None
+
+
+def _yield_from_prices(
+    price: Price, prices: Mapping[date, tuple[float, float]], pairs: Sequence[tuple[date, date]]
+) -> float:
+    found = []
+    for before, after in pairs:
+        (close, adjusted), (new_close, new_adjusted) = prices[before], prices[after]
+        # Never only the positive ones: rounded prices go up and down, and the sum removes that.
+        found.append(close * (1 - (adjusted / close) / (new_adjusted / new_close)))
+    return math.fsum(found) / price.close
+
+
+def _rounding_error(
+    prices: Mapping[date, tuple[float, float]], pairs: Sequence[tuple[date, date]]
+) -> float:
+    """The standard error, in money, of the sum of all pairs if the prices are rounded to cents.
+
+    A wrong part of one day is in the pair before it and in the pair after it, and nearly cancels.
+    After the last ex-date both prices are the same number, so there is no error.
+    """
+    last = max(
+        (day for day, (close, adjusted) in prices.items() if close != adjusted), default=None
+    )
+    weights: dict[date, float] = defaultdict(float)
+    for before, after in pairs:
+        close = prices[before][0]
+        weights[before] -= close
+        weights[after] += close
+    return CENT_ERROR * math.sqrt(
+        math.fsum(
+            weight**2 * (1 / prices[day][0] ** 2 + 1 / prices[day][1] ** 2)
+            for day, weight in weights.items()
+            if last is not None and day <= last
+        )
+    )

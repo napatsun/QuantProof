@@ -9,6 +9,8 @@ from sqlalchemy import Connection, text
 
 from pipelines.jobs._dividend_basis import Basis, ExDate, find_basis
 from pipelines.jobs._ratios import (
+    DIVIDEND_MISMATCH,
+    NOT_POSSIBLE,
     PRICE_FLAGGED,
     YIELD_DAYS,
     Change,
@@ -17,6 +19,7 @@ from pipelines.jobs._ratios import (
     Price,
     Values,
     beta,
+    check_dividends,
     dividend_yield,
     ratios,
 )
@@ -114,6 +117,7 @@ def calculate(connection: Connection, today: date) -> Report:
             for member, listing in zip(company, listings, strict=True):
                 own = values[member.symbol]
                 pays = _without_report(
+                    report,
                     member.symbol,
                     own,
                     listing.price,
@@ -157,6 +161,7 @@ def calculate(connection: Connection, today: date) -> Report:
 
 
 def _without_report(
+    report: Report,
     symbol: str,
     values: Values,
     price: Price | None,
@@ -200,8 +205,14 @@ def _without_report(
         }
         for gap in recent
     ]
+    both = {day: (row.close, row.adj_close) for day, row in prices.items()}
+    check = check_dividends(price, both, payments, changes, basis)
+    if check == NOT_POSSIBLE:
+        report.add(NOT_POSSIBLE, symbol)
+    elif check:
+        warnings.append(DIVIDEND_MISMATCH)
     values.put("dividend_yield", paid.value, warnings, [PRICE_FLAGGED] if price.flagged else [])
-    return True if paid.value > 0 else None if recent else False
+    return True if paid.value > 0 else None if recent or check else False
 
 
 def _describe(report: Report, symbol: str, values: Values) -> None:

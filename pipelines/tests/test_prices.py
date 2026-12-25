@@ -544,6 +544,90 @@ def test_no_dividend_and_a_gap(ready: Engine, fake: Fake, ingest: Ingest) -> Non
     assert (warning["code"], warning["args"]["missing"]) == ("DIVIDEND_GAP", 1)
 
 
+QUARTERS = [date(2025, 7, 1) + timedelta(days=91 * n) for n in range(6)]
+SOME = dict.fromkeys(QUARTERS, 0.5)
+
+
+@pytest.mark.parametrize(
+    ("stock", "expected", "pays"),
+    [
+        (Stock(START, 50, SOME), None, True),
+        # Under another symbol: too long ago for DIVIDEND_GAP.
+        (Stock(START, 50, SOME, unlisted=set(QUARTERS[:4])), "DIVIDEND_MISMATCH", True),
+        (Stock(START, 50, SOME, unlisted=set(QUARTERS)), "DIVIDEND_MISMATCH", None),
+        (Stock(START, 50, SOME, splits={date(2026, 8, 3): 4}), None, True),
+        (
+            Stock(
+                *(START, 50, SOME),
+                splits={date(2026, 8, 3): 4},
+                unlisted=set(QUARTERS[:4]),
+            ),
+            "DIVIDEND_MISMATCH",
+            True,
+        ),
+        (
+            Stock(
+                *(START, 50, SOME | {date(2026, 5, 4): 5.0}),
+                special={date(2026, 5, 4)},
+            ),
+            None,
+            True,
+        ),
+        (
+            Stock(
+                *(START, 50, SOME | {date(2026, 5, 4): 5.0}),
+                unlisted={date(2026, 5, 4)},
+            ),
+            "DIVIDEND_MISMATCH",
+            True,
+        ),
+        (Stock(START, 50, SOME, spin_offs={date(2026, 5, 4): 0.3}), None, True),
+        (
+            Stock(
+                *(START, 50, SOME),
+                spin_offs={date(2026, 5, 4): 0.3},
+                unlisted=set(QUARTERS[:4]),
+            ),
+            "DIVIDEND_MISMATCH",
+            True,
+        ),
+        (Stock(START, 3, dict.fromkeys(QUARTERS, 0.03), cents=True), None, True),
+        (
+            Stock(START, 1, dict.fromkeys(QUARTERS, 0.001), cents=True),
+            "DIVIDEND_CHECK_NOT_POSSIBLE",
+            True,
+        ),
+    ],
+)
+def test_the_prices_say_other_dividends(
+    ready: Engine, fake: Fake, ingest: Ingest, stock: Stock, expected: str | None, pays: bool | None
+) -> None:
+    fake.stocks["AA"] = stock
+    ingest()
+    command = (
+        "SELECT dividend_yield, pays_dividend, notes FROM valuations_latest v "
+        "JOIN instruments i ON i.id = v.instrument_id WHERE symbol = 'AA'"
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("pipelines.jobs._dividend_basis.FEWEST", 0 if stock.splits else 10)
+        report = ingest(calculate)
+    ((value, pays_dividend, notes),) = query(ready, command)
+    warnings = notes.get("dividend_yield", {}).get("warnings", [])
+    warned = "dividend_yield warning DIVIDEND_MISMATCH"
+    if expected == "DIVIDEND_MISMATCH":
+        assert {"code": expected, "args": {}} in warnings  # and not the value of the prices
+        assert report.codes[warned] == ["AA"]
+    else:
+        assert "DIVIDEND_MISMATCH" not in str(notes)
+        assert warned not in report.codes
+    assert report.codes.get("DIVIDEND_CHECK_NOT_POSSIBLE", []) == (
+        ["AA"] if expected == "DIVIDEND_CHECK_NOT_POSSIBLE" else []
+    )
+    assert "DIVIDEND_CHECK_NOT_POSSIBLE" not in str(notes)
+    assert value is not None
+    assert pays_dividend is pays
+
+
 # --- commands
 
 
