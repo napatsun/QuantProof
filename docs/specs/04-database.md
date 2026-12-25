@@ -154,24 +154,27 @@ CREATE TABLE sentiment_daily (
 );
 ```
 
-### คอลัมน์ที่เสนอเพิ่มสำหรับงบจาก SEC
-**ยังไม่มีใน schema** ทำ migration ในส่วนที่ 2 ของ issue #22 ไม่ต้องเพิ่มตาราง เพราะหลักฐานของคลาสและการอนุมัติอยู่ใน `data/reference/` (03 ข้อ 5)
+### คอลัมน์ของงบจาก SEC
+หลักฐานของคลาสและการอนุมัติอยู่ใน `data/reference/` (03 ข้อ 5) ไม่มีตารางแยก
+- `as_of` คือวันสิ้นงวดของงบ, `shares_outstanding` คือหุ้นทั้งบริษัทในหน่วยของคลาสที่ symbol นี้แทน, `class_shares` รวมคลาสที่ไม่ได้ซื้อขายซึ่งนับเข้าตัวนี้, `equity` เป็นของบริษัทแม่และรวมหุ้นบุริมสิทธิ์ และ `market_cap` คือทั้งบริษัท
+- **เก็บตามที่งบรายงาน** ไม่ปรับ split ที่เกิดหลังงบ `shares_as_of` กับ `filed_at` ใช้ตัดสินตอนคำนวณอัตราส่วน (06 ข้อ 3)
+- บริษัทที่อ่านแล้วแต่ไม่มีค่า มีแถวที่ค่าเป็น `NULL` พร้อมเหตุผล (`accession` และ `filed_at` ว่างเมื่อ CIK ใหม่ยังไม่มีงบ) บริษัทที่อ่านไม่สำเร็จเก็บแถวเดิมไว้
+- เดโม: `accession`, `filed_at` และ `shares_as_of` เป็น `NULL` คอลัมน์อื่นคำนวณจากบริษัทที่มีคลาสเดียวและไม่มีหุ้นบุริมสิทธิ์
 
-| ตาราง | คอลัมน์ | ชนิด | ความหมาย |
-|---|---|---|---|
-| `fundamentals` | `class_shares` | double precision | หุ้นของคลาสที่ symbol นี้แทน รวมคลาสที่ไม่ได้ซื้อขายซึ่งนับเข้าตัวนี้ |
-| | `common_equity` | double precision | ส่วนของผู้ถือหุ้นหักหุ้นบุริมสิทธิ์ |
-| | `common_income_ttm` | double precision | กำไร 12 เดือนของผู้ถือหุ้นสามัญ |
-| | `accession` | text | เลขงบที่ใช้ `NULL` สำหรับเดโม |
-| | `filed_at` | date | วันที่ยื่นงบ |
-| | `notes` | jsonb NOT NULL DEFAULT '{}' | เหตุผลที่ว่างและคำเตือนรายค่า |
-| `valuations_latest` | `class_market_cap` | double precision | `class_shares` × ราคา ใช้กับช่อง heatmap |
-| | `notes` | jsonb NOT NULL DEFAULT '{}' | เหตุผลและคำเตือนที่ตามมาจากงบ |
+**รูปแบบ `notes`:** key คือชื่อคอลัมน์ รวม `pe_ttm` และ `pb` ซึ่งงบบอกเงื่อนไขไว้ก่อนมีราคา
 
-- **คอลัมน์เดิม:** `as_of` คือวันสิ้นงวดของงบ, `shares_outstanding` คือหุ้นทั้งบริษัทในหน่วยของคลาสที่ symbol นี้แทน, `equity` รวมหุ้นบุริมสิทธิ์ และ `market_cap` คือทั้งบริษัท
-- **รูปแบบ `notes`:** `{"debt": {"empty": "DISAGREE"}, "debt_to_equity": {"warnings": ["DEBT_MAY_BE_INCOMPLETE"]}}` ค่าที่ว่างต้องมี `empty` เสมอ และไม่พบข้อมูลต้องแยกจาก 0
+```json
+{
+  "debt": {"empty": "NONCURRENT_ONLY"},
+  "debt_to_equity": {"empty": "NONCURRENT_ONLY"},
+  "pb": {"warnings": [{"code": "UNVESTED_SHARES", "args": {"shares": 710200000, "share": 0.18}}]}
+}
+```
+
+- ค่าที่ว่างต้องมี `empty` เสมอ และไม่พบข้อมูลต้องแยกจาก 0 คำเตือนใช้รูปแบบ `code` กับ `args` เดียวกับ 05 ข้อ 6
 - **D/E และหนี้ที่มีค่า** ต้องมี `DEBT_MAY_BE_INCOMPLETE` ทุกแถวที่ `source` เป็น `sec_edgar`
-- ค่าที่พักไว้เก็บจำนวนบนหน้าปกและหุ้นเฉลี่ยใน `notes` เพื่อให้เจ้าของตรวจ แต่คอลัมน์ค่าเป็น `NULL`
+- `shares_outstanding` ที่พักไว้ (`FAR_FROM_AVERAGE`, `APPROVAL_EXPIRED`) มี `cover`, `average` และ `last_approved` ให้เจ้าของตรวจ และมี `cover_to_balance` เมื่อหน้าปกต่างจากงบดุล 2–10%
+- `equity` ที่หัก NCI มี `total` และ `left_out` ส่วนที่ขัดกันมี `lines`
 
 ## 2. งานวิเคราะห์
 

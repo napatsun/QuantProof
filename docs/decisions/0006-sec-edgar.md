@@ -1,6 +1,6 @@
 # 0006: งบการเงินจาก SEC EDGAR
 
-**สถานะ: ตัดสินใจแล้ว** ใช้ SEC EDGAR เป็นแหล่งงบการเงิน วัดวันที่ 25 ธันวาคม 2026 กับสมาชิก S&P 500 ปัจจุบัน 503 symbol จาก 500 บริษัท (issue #22 ส่วนที่ 1) ยังไม่มี adapter หรือ ingest
+**สถานะ: ตัดสินใจแล้ว** ใช้ SEC EDGAR เป็นแหล่งงบการเงิน วัดวันที่ 25 ธันวาคม 2026 กับสมาชิก S&P 500 ปัจจุบัน 503 symbol จาก 500 บริษัท (issue #22 ส่วนที่ 1) กฎอยู่ใน `pipelines/providers/sec_edgar/` และดึงด้วย `qts ingest sec` (ส่วนที่ 2A)
 
 ## ข้อสรุป
 
@@ -19,10 +19,7 @@
 
 ## วิธีวัด
 
-```bash
-uv run python scripts/spikes/open_data_check.py sec
-uv run python scripts/spikes/sec_rules.py   # ใช้กฎทั้งหมดกับ cache ไม่เรียกเครือข่าย
-```
+สคริปต์ที่ใช้วัดอยู่ที่ commit `98694de`: `scripts/spikes/open_data_check.py sec` และ `scripts/spikes/sec_rules.py` ลบแล้วหลังย้ายกฎเข้า `pipelines` และได้ผลตรงกันทั้ง 503 symbol ทั้งค่า เหตุผลที่ว่าง และคำเตือน
 
 - ต้องตั้ง `SEC_CONTACT_EMAIL` อีเมลส่งไปที่ `sec.gov` เท่านั้น ไม่ตาม redirect และไม่ลงใน cache หรือผล
 - ไม่เกิน 5 ครั้ง/วินาที (SEC [อนุญาต 10][sec-faq]) เจอ `403` หรือ `429` แล้วหยุดทั้งหมด

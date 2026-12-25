@@ -24,6 +24,17 @@ make dev
 uv run --env-file .env qts demo build --seed 42
 ```
 
+ดึงข้อมูลจริงที่ไม่ต้องใช้ key (งบจาก SEC ต้องตั้ง `SEC_CONTACT_EMAIL` ใน `.env` อีเมลส่งไปที่ `sec.gov` เท่านั้น) รันซ้ำได้:
+
+```bash
+uv run --env-file .env qts ingest reference   # รายชื่อ S&P 500
+uv run --env-file .env qts ingest sec         # งบ ครั้งแรกใช้เวลาหลายนาที
+uv run --env-file .env qts ingest rates       # ดอกเบี้ย UST13W
+uv run --env-file .env qts ingest fx          # USD/THB
+```
+
+`qts weekly` รวมสองคำสั่งแรก ถ้ามีจำนวนหุ้นที่รออนุมัติ ดูวิธีใน [data/reference](data/reference/README.md)
+
 **วิธีหยุด:** กด `Ctrl+C` เพื่อหยุดเว็บและ API ส่วน Postgres ยังทำงานต่อ หยุดด้วย `docker compose stop` (ข้อมูลยังอยู่)
 
 คำสั่งอื่น: `make test`, `make lint` และ `make help`

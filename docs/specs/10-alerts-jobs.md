@@ -93,7 +93,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 
 แนะนำให้ตั้งรัน 08:11 น. เวลาไทยทุกวัน เพราะตลาดสหรัฐปิดแล้วและแท่ง BTC จบแล้วทั้งฤดูร้อนและหนาว
 
-`qts weekly` ทำงานหนักรายสัปดาห์: งบจาก SEC EDGAR กับตรวจรายชื่อดัชนี (เฟส 1), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน `docs/runbooks/`
+`qts weekly` ทำงานหนักรายสัปดาห์: รายชื่อ S&P 500 จาก `data/reference` กับงบจาก SEC EDGAR (เฟส 1 การตรวจรายชื่อกับ Wikipedia ยังไม่ได้ทำ), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน `docs/runbooks/`
 
 **พัก:** ขั้นราคา SET50, forward test (TH) และแจ้งเตือนหุ้นไทย
 
@@ -120,9 +120,17 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 7. งานตามเวลาไม่เรียก LLM
 8. งานบน Actions มี `workflow_dispatch` และคำสั่ง CLI ที่เทียบเท่า
 9. แหล่งหนึ่งล้มเหลวหรือหมดเวลาต้องไม่ทำให้ขั้นของแหล่งอื่นล้ม
+10. **ทุกแหล่งมีแถวของตัวเองใน `ingest_runs`** บันทึกข้อมูลกับสถานะใน transaction เดียวกัน ล้มเหลวแล้วข้อมูลเดิมยังอยู่ รอบที่ค้างเป็น `running` เพราะถูกปิดกลางคัน ให้รอบถัดไปเปลี่ยนเป็น `failed`
+11. **Exit code:** `0` ครบ, `1` ล้มเหลว, `3` ได้บางส่วน (`partial`) พร้อมพิมพ์ชื่อที่อ่านไม่ได้ รอบถัดไปห้ามถือว่า `partial` คือเสร็จแล้ว
+12. บรรทัดสุดท้ายของ `qts ingest sec` และ `qts weekly` คือจำนวนหุ้นที่รอเจ้าของอนุมัติทุกครั้ง แม้เป็น 0
+13. `SEC_CONTACT_EMAIL` ว่าง: `qts weekly` ข้ามงบพร้อมบอกเหตุผล ส่วน `qts ingest sec` ที่สั่งเองถือว่าล้มเหลว
 
 ```
-qts ingest --market US [--since 2026-12-01]
+qts ingest reference                     # S&P 500 จาก data/reference
+qts ingest sec                           # งบจาก SEC EDGAR
+qts ingest rates                         # UST13W
+qts ingest fx                            # USD/THB จาก ECB แล้ว Fed เติมวันที่ ECB ไม่มี
+qts ingest --market US [--since 2026-12-01]   # ราคา ยังไม่ได้ทำ (ส่วนที่ 2B)
 qts alerts evaluate --market US [--dry-run]
 qts pairs scan --universe SP500
 qts backtest run config.yaml
