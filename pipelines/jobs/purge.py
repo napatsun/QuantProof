@@ -20,6 +20,8 @@ from pipelines.jobs import trial
 from pipelines.jobs._runs import ERRORS, EXIT_CODES, FAILED, PARTIAL, JobError, explain
 
 SOURCES = ("alpaca", "finnhub")
+KNOWN = (*SOURCES, "sec_edgar", "sec", "us_treasury", "yfinance", "gemini")
+"""Whose folders in data/raw/ we know, also those of the spikes, for example `sec_spike`."""
 WITH_TRIAL = "alpaca"  # `qts trial` reads nothing else that must be deleted
 MANIFEST = "manifest.json"
 IGNORED = frozenset({".DS_Store", ".gitkeep"})
@@ -214,19 +216,31 @@ def find(root: Path, source: str) -> Files:
     if _is_folder(root, raw, found):
         for name in sorted(os.listdir(raw)):
             path = raw / name
-            if name == source and _is_folder(root, path, found):
-                for file, _ in _walk(path, found):
-                    found.to_delete.append(file)
-            elif stat.S_ISREG(path.lstat().st_mode) and name not in IGNORED:
-                found.unknown[raw] += 1  # a folder has the name of its source, a file has none
+            if _is_of(name, source):
+                if _is_folder(root, path, found):
+                    found.to_delete += [file for file, _ in _walk(path, found)]
+            elif stat.S_ISREG(path.lstat().st_mode):
+                if name not in IGNORED:
+                    found.unknown[raw] += 1  # a folder has the name of its source, a file has none
+            elif not any(_is_of(name, known) for known in KNOWN):
+                _by_manifest(root, path, source, found)
     for top in (root / "data/snapshots", root / "data/private"):
-        if _is_folder(root, top, found):
-            for file, sources in _walk(top, found):
-                if source in sources:
-                    found.to_delete.append(file)
-                elif not sources and file.name not in IGNORED:
-                    found.unknown[file.parent] += 1
+        _by_manifest(root, top, source, found)
     return found
+
+
+def _is_of(folder: str, source: str) -> bool:
+    """`alpaca` and `alpaca_spike` are of alpaca, `alpacas` is not."""
+    return folder == source or folder.startswith(f"{source}_")
+
+
+def _by_manifest(root: Path, folder: Path, source: str, found: Files) -> None:
+    if _is_folder(root, folder, found):
+        for file, sources in _walk(folder, found):
+            if source in sources:
+                found.to_delete.append(file)
+            elif not sources and file.name not in IGNORED:
+                found.unknown[file.parent] += 1
 
 
 def _is_folder(root: Path, path: Path, found: Files) -> bool:

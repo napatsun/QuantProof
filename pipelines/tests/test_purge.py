@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -416,15 +417,73 @@ def test_a_manifest_below_another_one_decides(database: Engine, run: Purge, root
     assert (kept.exists(), gone.exists()) == (True, False)
 
 
+def test_raw_folders_go_by_their_name(
+    database: Engine, run: Purge, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = root / "data/raw"
+    gone = [put(raw / name) for name in ("alpaca/x.json", "alpaca_spike/a.json")]
+    gone.append(put(raw / "alpaca_spike/deep/b.json"))
+    others = ("sec_edgar", "sec_spike", "yfinance_spike", "gemini_spike", "finnhub_spike")
+    stay = [put(raw / name / "x.json") for name in others]
+    (raw / "empty").mkdir()
+    assert run(database, "--dry-run") == 0
+    shown = capsys.readouterr().out
+    for part in ("files of alpaca: 3", "data/raw/alpaca_spike: 1", "data/raw/alpaca_spike/deep: 1"):
+        assert part in shown
+    assert not any(name in shown for name in others)
+    assert all(path.exists() for path in (*gone, *stay))
+    assert run(database, "--yes") == 0
+    assert "SUCCEEDED" in capsys.readouterr().out
+    assert not (raw / "alpaca").exists()
+    assert not (raw / "alpaca_spike").exists()
+    assert all(path.exists() for path in stay)
+    assert run(database, "--yes", source="finnhub") == 0
+    assert [path.exists() for path in stay] == [True, True, True, True, False]
+
+
+@pytest.mark.parametrize("name", ["old_prices", "alpacas", "my_alpaca", "Alpaca-old"])
+def test_a_raw_folder_with_an_unknown_name_stays_and_is_told(
+    database: Engine, run: Purge, root: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    folder = root / "data/raw" / name
+    file = put(folder / "x.json")
+    gone = put(root / "data/raw/alpaca_spike/x.json")
+    for more in ("--dry-run", "--yes"):
+        assert run(database, more) == 3
+        shown = capsys.readouterr().out
+        assert "NOT deleted: 1" in shown
+        assert f"data/raw/{name}: 1" in shown
+    assert "PARTIAL" in shown
+    assert (file.exists(), gone.exists()) == (True, False)
+    manifest(folder, "sec_edgar")  # what the owner is told to do
+    assert run(database, "--yes") == 0
+    assert file.exists()
+    manifest(folder, "alpaca")
+    assert run(database, "--yes") == 0
+    assert not folder.exists()
+
+
+def test_the_raw_folders_that_our_code_writes_are_known() -> None:
+    top = Path(__file__).parents[2]
+    files = [*(top / "scripts/spikes").glob("*.py"), top / "pipelines/jobs/cli.py"]
+    names = {n for file in files for n in re.findall(r'"data/raw/(\w+)"', file.read_text())}
+    assert {"alpaca_spike", "sec_edgar"} <= names
+    assert [n for n in names if not any(purge._is_of(n, known) for known in purge.KNOWN)] == []
+
+
 @pytest.mark.parametrize(
-    "where", ["data", "data/raw", "data/raw/alpaca", "data/snapshots", "data/private"]
+    "where",
+    [
+        *("data", "data/raw", "data/raw/alpaca", "data/raw/alpaca_spike", "data/raw/unknown"),
+        *("data/snapshots", "data/private"),
+    ],
 )
 def test_a_folder_that_is_a_link_is_not_followed(
     database: Engine, run: Purge, root: Path, tmp_path: Path, where: str
 ) -> None:
     outside = tmp_path / "outside"
     manifest(outside, "alpaca")
-    for name in ("x.csv", "alpaca/x.csv", "raw/alpaca/x.csv", "snapshots/x.csv"):
+    for name in ("x.csv", "alpaca/x.csv", "raw/alpaca_spike/x.csv", "snapshots/x.csv"):
         put(outside / name)
     manifest(outside / "snapshots", "alpaca")
     before = sorted(outside.rglob("*"))
