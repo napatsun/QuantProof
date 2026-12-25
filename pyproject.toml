@@ -6,6 +6,7 @@ version = "0.1.0"
 description = "QuantTouchstone scheduled jobs and the qts command"
 requires-python = ">=3.15"
 dependencies = [
+    "httpx2>=2.18.1",
     "quanttouchstone",
     "quanttouchstone-api", # only app.db, checked by import-linter
 ]
@@ -20,7 +21,6 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "exchange-calendars>=4.13.4",
-    "httpx2>=2.18.1",
     "hypothesis>=6.177.3",
     "import-linter>=2.18",
     "mypy>=2.5.0",

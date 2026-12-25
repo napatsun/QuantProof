@@ -100,6 +100,20 @@ def test_complete_and_recorded(demo_database: Engine) -> None:
     assert run.finished_at >= run.started_at
 
 
+def test_the_columns_of_reports(demo_database: Engine) -> None:
+    """One class and nothing preferred, so they follow from the other columns."""
+    command = """
+        SELECT count(*) FILTER (WHERE class_shares = shares_outstanding
+                   AND common_equity = equity AND common_income_ttm = eps_ttm * shares_outstanding),
+               count(*), count(accession), count(*) FILTER (WHERE class_market_cap = market_cap)
+        FROM fundamentals JOIN valuations_latest USING (instrument_id)
+    """
+    with demo_database.connect() as connection:
+        same, rows, accessions, caps = connection.execute(text(command)).one()
+    assert (same, accessions, caps) == (rows, 0, rows)
+    assert rows > 0
+
+
 def test_data_hash_is_the_one_in_memory(demo_database: Engine) -> None:
     prices = build_demo_data(42).prices_daily
     with demo_database.connect() as connection:

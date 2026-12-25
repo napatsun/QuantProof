@@ -72,6 +72,38 @@ def test_second_run_changes_nothing(
     assert (schema(demo_database), rows()) == before
 
 
+def test_an_older_database_keeps_its_rows(
+    empty_database: Engine, migrate_to: Callable[[Engine, str], None]
+) -> None:
+    """Demo rows and rows of the owner that were made before 0002."""
+    migrate_to(empty_database, "0001")
+    with empty_database.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            INSERT INTO instruments (symbol, name_en, asset_class, market, currency, calendar,
+                                     is_demo)
+                VALUES ('TW', 'x', 'equity', 'US', 'USD', 'XNYS', false),
+                       ('DM01', 'x', 'equity', 'DEMO', 'USD', '24/5', true);
+            INSERT INTO fundamentals (instrument_id, as_of, shares_outstanding, roe, source)
+                SELECT id, '2026-09-30', 5, 0.1, CASE WHEN is_demo THEN 'synthetic' ELSE 'x' END
+                FROM instruments;
+            INSERT INTO valuations_latest (instrument_id, as_of, market_cap)
+                SELECT id, '2026-09-30', 7 FROM instruments;
+            """
+        )
+        tables = ("fundamentals", "valuations_latest")
+        before = {
+            name: connection.exec_driver_sql(f"SELECT * FROM {name} ORDER BY 1").all()
+            for name in tables
+        }
+    migrate_to(empty_database, "head")
+    with empty_database.connect() as connection:
+        for name in tables:
+            rows = connection.exec_driver_sql(f"SELECT * FROM {name} ORDER BY 1").all()
+            assert [tuple(row)[: len(before[name][0])] for row in rows] == before[name]
+            assert [row.notes for row in rows] == [{}, {}]
+
+
 @pytest.fixture
 def signal(database: Engine) -> Engine:
     """One row in `trials` and one in `forward_signals`."""

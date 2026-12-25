@@ -1,6 +1,6 @@
 """The nine tables of `build_demo_data`, from memory into the database."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 import pandas as pd
@@ -63,6 +63,7 @@ def load(connection: Connection, data: DemoData) -> int:
     if tables != {table.name for table in TABLES}:
         raise DemoError("the loader does not know every table of build_demo_data")
 
+    data = _with_report_columns(data)
     ids: dict[str, int] = {}
     for table in TABLES:
         frame = getattr(data, table.name)
@@ -79,6 +80,25 @@ def load(connection: Connection, data: DemoData) -> int:
     if count_rows(connection) != expected:
         raise DemoError("the number of demo rows in the database is not the number written")
     return expected
+
+
+def _with_report_columns(data: DemoData) -> DemoData:
+    """What the reports of the SEC have more. A demo company has one class and nothing preferred.
+
+    Calculated here and not in the core, so that the code version of every trial stays the same.
+    """
+    reports = data.fundamentals
+    return replace(
+        data,
+        fundamentals=reports.assign(
+            class_shares=reports["shares_outstanding"],
+            common_equity=reports["equity"],
+            common_income_ttm=reports["eps_ttm"] * reports["shares_outstanding"],
+        ),
+        valuations_latest=data.valuations_latest.assign(
+            class_market_cap=data.valuations_latest["market_cap"]
+        ),
+    )
 
 
 def count_rows(connection: Connection) -> int:

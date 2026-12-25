@@ -50,13 +50,13 @@ def _name(engine: Engine) -> str:
 
 
 @pytest.fixture(scope="session")
-def migrate() -> Migrate:
-    """The same command as in `make dev`."""
+def migrate_to() -> Callable[[Engine, str], None]:
+    """The same command as in `make dev`, for any revision."""
 
-    def run(engine: Engine) -> None:
+    def run(engine: Engine, revision: str) -> None:
         url = engine.url.render_as_string(hide_password=False)
         subprocess.run(
-            ["alembic", "-c", "db/alembic.ini", "upgrade", "head"],  # noqa: S607
+            ["alembic", "-c", "db/alembic.ini", "upgrade", revision],  # noqa: S607
             cwd=ROOT,
             env={**os.environ, "DATABASE_URL": url},
             check=True,
@@ -64,6 +64,11 @@ def migrate() -> Migrate:
         )
 
     return run
+
+
+@pytest.fixture(scope="session")
+def migrate(migrate_to: Callable[[Engine, str], None]) -> Migrate:
+    return lambda engine: migrate_to(engine, "head")
 
 
 @pytest.fixture(scope="session")
