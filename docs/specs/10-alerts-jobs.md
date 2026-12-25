@@ -98,7 +98,7 @@ armed ──เข้าเงื่อนไข──▶ ส่ง + disarmed �
 
 แนะนำให้ตั้งรัน 08:11 น. เวลาไทยทุกวัน เพราะตลาดสหรัฐปิดแล้วและแท่ง BTC จบแล้วทั้งฤดูร้อนและหนาว
 
-`qts weekly` ทำงานหนักรายสัปดาห์: รายชื่อ S&P 500 จาก `data/reference` กับงบจาก SEC EDGAR (เฟส 1 การตรวจรายชื่อกับ Wikipedia ยังไม่ได้ทำ), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน [docs/runbooks/schedule.md](../runbooks/schedule.md)
+`qts weekly` ทำงานหนักรายสัปดาห์: รายชื่อ S&P 500 จาก `data/reference` กับงบจาก SEC EDGAR (เฟส 1 การตรวจรายชื่อกับ Wikipedia ยังไม่ได้ทำ ดู issue #92), สแกนคู่ (เฟส 2), สำรองข้อมูล owner (เฟส 3) มีตัวอย่างการตั้งเวลาใน cron, launchd และ Task Scheduler ใน [docs/runbooks/schedule.md](../runbooks/schedule.md)
 
 **พัก:** ขั้นราคา SET50, forward test (TH) และแจ้งเตือนหุ้นไทย
 
