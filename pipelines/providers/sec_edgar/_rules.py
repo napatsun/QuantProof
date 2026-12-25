@@ -4,6 +4,7 @@ A value that breaks a rule is empty and has a reason, which is a code. No value 
 estimate, an older one or 0.
 """
 
+import math
 import re
 from collections.abc import Iterable
 from itertools import combinations
@@ -47,14 +48,17 @@ def far(value: float, other: float) -> bool:
 def weighted(
     numbers: dict[str, float | None], rates: dict[str, float], small: Iterable[str] = ()
 ) -> float | None:
-    """The sum in units of one class, or nothing when a class that counts has no number."""
-    total = 0.0
+    """The sum in units of one class, or nothing when a class that counts has no number.
+
+    The order of the classes must not change the last digit, or every run would write the row again.
+    """
+    parts = []
     for key, rate in rates.items():
         number = numbers.get(key)
         if rate and number is None and key not in small:
             return None
-        total += rate * (number or 0)
-    return total or None
+        parts.append(rate * (number or 0))
+    return math.fsum(parts) or None
 
 
 def on_balance(one: Json) -> float | None:

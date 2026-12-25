@@ -3,6 +3,7 @@
 import csv
 from collections import Counter
 from datetime import date
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,16 @@ def test_classes_are_added_with_the_written_rate() -> None:
     other = rules.shares(data, "TW.C", TWO)
     assert (first["company"], first["symbol"], first["compare"]) == (500, 200, 490)
     assert (other["company"], other["symbol"]) == (500, 300)  # the two symbols add up to one total
+
+
+def test_the_order_of_the_classes_does_not_change_the_sum() -> None:
+    rates = {"A": 0.1, "B": 0.2, "C": 0.3}
+    assert 0.1 + 0.2 + 0.3 != 0.3 + 0.2 + 0.1  # what a plain sum would do
+    sums = {
+        rules.weighted(dict.fromkeys(rates, 1.0), {key: rates[key] for key in order})
+        for order in permutations(rates)
+    }
+    assert len(sums) == 1
 
 
 def test_a_class_without_economic_rights_does_not_count() -> None:
