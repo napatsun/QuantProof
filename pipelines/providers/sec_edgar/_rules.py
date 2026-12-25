@@ -6,9 +6,14 @@ estimate, an older one or 0.
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime
 from itertools import combinations
 
+from app.db.approvals import SYSTEM, Approval, Decisions
+
+from pipelines.providers.sec_edgar._cover import CLASSES, Cover
 from pipelines.providers.sec_edgar._facts import (
     DEBT_ALL,
     DEBT_CURRENT,
@@ -24,6 +29,9 @@ from pipelines.providers.sec_edgar._reports import plain
 type Row = dict[str, str]  # of a file in data/reference
 
 FAR = 0.10  # from the average of the quarter
+CLOSE = 0.01  # to the average, for a count that nobody has looked at
+MOVED = 0.05  # from the cover of the last approval
+WAITING = "SHARES_WAIT_FOR_APPROVAL"
 ROUNDING = 1e6  # dollars: two lines of one report are rounded to a million at most
 SHORT = (
     *DEBT_SHORT,
@@ -35,6 +43,13 @@ DOUBTFUL = re.compile(
     r"|Warehouse|OtherBorrowings|RepurchaseAgreements|FederalHomeLoan"
 )
 SMALL = 0.01  # of all debt: lines below this change D/E less than gross or net book value does
+
+
+@dataclass(frozen=True)
+class Report:
+    accession: str
+    url: str
+    now: datetime
 
 
 def warning(code: str, **args: float | str) -> Json:
@@ -86,7 +101,8 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
             "company": one["value"],
             "symbol": one["value"],
             "as_of": one["as_of"],
-            "compare": one["basic"] or (listed and listed[0]) or one["balance"],
+            "average": (average := one["basic"] or (listed and listed[0]) or None),
+            "compare": average or one["balance"],
             "balance": on_balance(one),
         }
     if not counts:
@@ -97,6 +113,7 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
             "company": number,
             "symbol": number,
             "as_of": classes["as_of"],
+            "average": one["basic"],
             "compare": one["basic"] or one["balance"],
             "balance": on_balance(one) or next(iter(classes["balance"].values()), None),
         }
@@ -119,54 +136,100 @@ def shares(found: Json, symbol: str, known: list[Row]) -> Json:
         "company": total,
         "as_of": classes["as_of"],
         "symbol": weighted(counts, {key: rates[key] for key in mine}),
+        "average": one["basic"] or average,
         "compare": one["basic"] or average or one["balance"] or weighted(classes["balance"], rates),
         "balance": weighted(classes["balance"], rates) or on_balance(one),
     }
 
 
-def adjusted(row: Row) -> bool:
+def adjusted(one: Approval) -> bool:
     """The approval changed the cover number or added a warning. Neither shows in a new report."""
-    return bool(row["use_shares"] != row["cover_shares"] or row["unvested_shares"])
+    return bool(one.use_shares != one.cover_shares or one.unvested_shares)
 
 
-def hold(result: Json, symbol: str, accession: str, approvals: list[Row]) -> Json:
-    """Holds a count that is far from the average, unless the owner approved it for this report.
+def hold(
+    result: Json,
+    symbol: str,
+    report: Report,
+    decisions: Decisions,
+    read: Callable[[float, date], Cover],
+) -> Json:
+    """The shares to use, if the owner or the cover of this report says so (spec 03, section 3.6).
 
-    A symbol whose last approval left shares out or had a warning is held for every new report,
-    also when the count is near the average: LLY is only 5.5% above it with the shares of a trust.
+    A count far from the average is held. So is every new report of a symbol whose last approval
+    left shares out or had a warning, also when the count is near the average: LLY is only 5.5%
+    above it with the shares of a trust. And so is a symbol whose approval the owner took back.
+
+    A held count is approved here only if the cover says how many shares are not outstanding.
+    Otherwise the number of the last approval is used until the owner decides, if it can still be
+    right. `read` is only asked about a held count.
     """
     if "reason" in result:
         return result
-    mine = [row for row in approvals if row["symbol"] == symbol]
-    for row in mine:
-        if row["accession"] == accession and float(row["cover_shares"]) == result["symbol"]:
-            return approved(result, row)
+    cover = result["symbol"]
+    for one in decisions.valid:
+        if (one.symbol, one.accession, one.cover_shares) == (symbol, report.accession, cover):
+            return approved(result, one)
     ratio = result["company"] / result["compare"] if result["compare"] else None
-    last = max(mine, key=lambda row: row["approved_at"], default=None)
-    if (last and adjusted(last)) or (ratio and far(result["company"], result["compare"])):
-        reason = "APPROVAL_EXPIRED" if last else "FAR_FROM_AVERAGE"
-        return {**result, "reason": reason, "ratio": ratio, "held": True, "last": last}
-    if ratio is None:
-        return {"reason": "NOTHING_TO_COMPARE"}
-    return result
+    last, blocked = decisions.last(symbol), symbol in decisions.blocked
+    distant = bool(ratio and far(result["company"], result["compare"]))
+    if not (blocked or distant or (last and adjusted(last))):
+        return {"reason": "NOTHING_TO_COMPARE"} if ratio is None else result
+    day = date.fromisoformat(result["as_of"])
+    # With several classes the number of the cover is not that of the company.
+    seen = read(cover, day) if result["company"] == cover else Cover(CLASSES)
+    average = result["average"]
+    use = cover - seen.left_out if seen.left_out else None
+    # What the owner knew and the cover does not say must not be lost in silence.
+    plain = last is None or not (last.unvested_shares or last.other_day or last.ratios != "ok")
+    if use and average and plain and not blocked and abs(use - average) <= CLOSE * average:
+        new = Approval(
+            symbol=symbol,
+            accession=report.accession,
+            cover_shares=cover,
+            cover_as_of=day,
+            use_shares=use,
+            method=f"the cover says: {seen.words}",
+            url=report.url,
+            decided_by=SYSTEM,
+            decided_at=report.now,
+        )
+        return {**approved(result, new), "new_approval": new}
+    held = {"held": True, "last": last, "seen": seen, "blocked": blocked, "cover": cover}
+    if last is None:
+        reason = "APPROVAL_REVOKED" if blocked else "FAR_FROM_AVERAGE"
+        return {**result, **held, "reason": reason}
+    before = approved(result, last)  # with its warnings, they are still true
+    if abs(cover - last.cover_shares) > MOVED * last.cover_shares:
+        merged = before["after_merger"]
+        return {**result, **held, "reason": "APPROVAL_EXPIRED", "after_merger": merged}
+    waiting = warning(
+        WAITING,
+        shares=last.use_shares,
+        as_of=str(last.cover_as_of),
+        accession=last.accession,
+    )
+    return {**before, **held, "warnings": [waiting, *before["warnings"]]}
 
 
-def approved(result: Json, row: Row) -> Json:
-    use = float(row["use_shares"])
-    scale = use / result["symbol"]
+def approved(result: Json, one: Approval) -> Json:
+    scale = one.use_shares / result["symbol"]
     warnings = []
-    if row["unvested_shares"]:
-        part = float(row["unvested_shares"])
-        warnings.append(warning("UNVESTED_SHARES", shares=part, share=part / use))
-    if row["other_day"]:  # an exception: by the rule both counts are of the same day
-        part = float(row["cover_shares"]) - use
-        warnings.append(warning("SHARES_LEFT_OUT_OF_OTHER_DAY", shares=part, day=row["other_day"]))
+    if one.decided_by == SYSTEM:
+        part = one.cover_shares - one.use_shares
+        warnings.append(warning("SHARES_AUTO_APPROVED", shares_left_out=part, url=one.url))
+    if one.unvested_shares:
+        part = one.unvested_shares
+        warnings.append(warning("UNVESTED_SHARES", shares=part, share=part / one.use_shares))
+    if one.other_day:  # an exception: by the rule both counts are of the same day
+        part, day = one.cover_shares - one.use_shares, str(one.other_day)
+        warnings.append(warning("SHARES_LEFT_OUT_OF_OTHER_DAY", shares=part, day=day))
     return {
         **result,
         "company": result["company"] * scale,
-        "symbol": use,
-        "approved": row["reason"],
-        "after_merger": row["ratios"] == "after_merger",
+        "symbol": one.use_shares,
+        "approved": one.method,
+        "after_merger": one.ratios == "after_merger",
         "warnings": warnings,
     }
 

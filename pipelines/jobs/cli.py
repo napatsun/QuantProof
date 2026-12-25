@@ -8,10 +8,12 @@ from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 
+from app.db.approvals import add_missing, read
 from app.db.engine import get_engine
 from sqlalchemy import Connection
 
-from pipelines.jobs import trial
+from pipelines.jobs import covers, names, shares, trial
+from pipelines.jobs import purge as purging
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import (
     ERRORS,
@@ -22,10 +24,11 @@ from pipelines.jobs._runs import (
     Run,
     explain,
     one_at_a_time,
+    recorded,
 )
 from pipelines.jobs.official import ingest_fx, ingest_rates
 from pipelines.jobs.prices import ingest_btc, ingest_prices
-from pipelines.jobs.reference import ingest_assets, ingest_reference
+from pipelines.jobs.reference import BY_HAND, ingest_assets, ingest_reference, members_on
 from pipelines.jobs.sec import count_waiting, ingest_sec, report
 from pipelines.jobs.valuations import calculate
 from pipelines.providers import usdthb
@@ -36,7 +39,8 @@ from pipelines.providers.sec_edgar import (
     ReferenceFileError,
     SecEdgar,
     make_fetch,
-    read_reference,
+    read_approvals,
+    read_classes,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,30 +54,155 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
     ingest = commands.add_parser("ingest", help="read data from its source into the database")
     parts = ingest.add_subparsers(required=True)
     for name, steps, words in (
-        ("reference", [reference, assets], "the S&P 500, funds and BTC from data/reference"),
+        (
+            "reference",
+            [reference, assets, approvals],
+            "the S&P 500, funds and BTC from data/reference",
+        ),
         ("sec", [sec], "company reports from SEC EDGAR, needs SEC_CONTACT_EMAIL"),
         ("rates", [rates], "UST13W from the US Treasury"),
         ("fx", [ecb, fed], "USDTHB from the ECB, and from the Fed for the other days"),
     ):
         parts.add_parser(name, help=words).set_defaults(run=_runner(f"ingest {name}", steps))
     weekly = commands.add_parser("weekly", help="reference and sec, once a week")
-    weekly.set_defaults(run=_runner("weekly", [reference, assets, sec_or_skip]))
-    for group, name, step, words in (
-        (parts, "prices", prices, "stocks, funds, dividends and splits from Alpaca, needs its key"),
-        (parts, "btc", btc, "BTC/USD from Alpaca, needs its key"),
-        (commands, "valuations", valuations, "ratios from the reports and prices we have"),
+    weekly.set_defaults(run=_runner("weekly", [reference, assets, approvals, sec_or_skip]))
+    for name, step, words in (
+        ("prices", prices, "stocks, funds, dividends and splits from Alpaca, needs its key"),
+        ("btc", btc, "BTC/USD from Alpaca, needs its key"),
     ):
-        command = group.add_parser(name, help=words)
+        command = parts.add_parser(name, help=words)
         _add_details(command)
-        title = name if group is commands else f"ingest {name}"
-        command.set_defaults(run=partial(_with_details, title, step))
+        words = "ask again for every day without a price, not only for those that are due"
+        command.add_argument("--retry-missing", action="store_true", help=words)
+        command.set_defaults(run=partial(_with_retry, f"ingest {name}", step))
+    command = commands.add_parser("valuations", help="ratios from the reports and prices we have")
+    _add_details(command)
+    command.set_defaults(run=partial(_with_details, "valuations", valuations))
+    _add_shares(commands.add_parser("shares", help="your decisions about share counts"))
+    _add_purge(commands.add_parser("purge", help="delete everything of a source, for ever"))
     small = commands.add_parser(
-        "trial", help="five stocks, SPY and BTC twice in a database of their own"
+        "trial", help="tests with the real source: five stocks, SPY and BTC in their own database"
     ).add_subparsers(required=True)
     start = small.add_parser("run", help="make the database, or make it again, and test the ingest")
     _add_details(start)
     start.set_defaults(run=run_trial)
+    words = "how Alpaca answers for symbols that changed: counts only, nothing is stored"
+    small.add_parser("names", help=words).set_defaults(run=run_names)
     small.add_parser("drop", help="delete that database").set_defaults(run=drop_trial)
+
+
+def _add_purge(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--source", required=True, choices=purging.SOURCES)
+    parser.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
+    parser.add_argument("--yes", action="store_true", help="do not ask for the name of the source")
+    parser.set_defaults(run=run_purge)
+
+
+def run_purge(arguments: argparse.Namespace) -> int:
+    def work(connection: Connection) -> int:
+        _only_local()
+        return purging.purge(
+            get_engine(),
+            connection,
+            os.environ["DATABASE_URL"],
+            ROOT,
+            arguments.source,
+            _say,
+            None if arguments.yes else _ask,
+            dry_run=arguments.dry_run,
+        )
+
+    return _runner("purge", [work])(arguments)
+
+
+def _add_shares(parser: argparse.ArgumentParser) -> None:
+    parts = parser.add_subparsers(required=True)
+    words = "what is approved and what waits"
+    parts.add_parser("list", help=words).set_defaults(run=_shares("list", _list_shares))
+    one = parts.add_parser("approve", help="show the evidence, and store it after you confirm")
+    shares.add_arguments(one)
+    one.set_defaults(run=_shares("approve", _approve_shares))
+    words = "take an approval back, and stop automatic ones for this symbol"
+    back = parts.add_parser("revoke", help=words)
+    back.add_argument("symbol", type=str.upper)
+    back.add_argument("--accession", help="of the report, if it is not the newest approval")
+    back.add_argument("--reason", default="taken back by the owner")
+    back.set_defaults(run=_shares("revoke", _revoke_shares))
+    words = "read the cover of every report and show how well it works, nothing is approved"
+    check = parts.add_parser("check", help=words)
+    words = "folder with reports of the SEC, to read them again as they are"
+    check.add_argument("--cache", type=Path, metavar="FOLDER", help=words)
+    check.set_defaults(run=check_covers)
+
+
+def check_covers(arguments: argparse.Namespace) -> int:
+    """Without a database."""
+    if not _email():
+        print("qts shares check: FAILED: SEC_CONTACT_EMAIL is empty", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    try:
+        fetch = make_fetch(_email())
+    except ValueError as error:
+        print(f"qts shares check: FAILED: {error}", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    if arguments.cache is None:
+        files = Files(fetch, SEC_CACHE)
+    elif arguments.cache.is_dir():
+        files = Files(fetch, arguments.cache, max_age=float("inf"))
+    else:
+        print("qts shares check: FAILED: there is no such folder", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    symbols = members_on(REFERENCE / "sp500.csv", _today())
+    complete = covers.check_covers(files, read_classes(REFERENCE), symbols, _now(), _say)
+    return 0 if complete else EXIT_CODES[PARTIAL]
+
+
+type Decide = Callable[[Connection, argparse.Namespace], bool]
+
+
+def _shares(name: str, work: Decide) -> Callable[[argparse.Namespace], int]:
+    def run(arguments: argparse.Namespace) -> int:
+        def step(connection: Connection) -> int:
+            return 0 if work(connection, arguments) else EXIT_CODES[FAILED]
+
+        return _runner(f"shares {name}", [step])(arguments)
+
+    return run
+
+
+def _list_shares(connection: Connection, _: argparse.Namespace) -> bool:
+    shares.show_all(connection, _say)
+    return True
+
+
+def _approve_shares(connection: Connection, arguments: argparse.Namespace) -> bool:
+    choice = shares.Choice(
+        symbol=arguments.symbol,
+        use=arguments.use,
+        reason=arguments.reason,
+        unvested=arguments.unvested,
+        other_day=arguments.other_day,
+        after_merger=arguments.after_merger,
+    )
+    return shares.approve(connection, choice, _now(), _say, _ask)
+
+
+def _revoke_shares(connection: Connection, arguments: argparse.Namespace) -> bool:
+    symbol, accession = arguments.symbol, arguments.accession
+    shares.take_back(connection, symbol, accession, arguments.reason, _now(), _say)
+    return True
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)
+
+
+def _ask(question: str) -> str:
+    """What the owner types. Nothing, if nobody is there."""
+    try:
+        return input(question)
+    except EOFError:
+        return ""
 
 
 def _add_details(parser: argparse.ArgumentParser) -> None:
@@ -85,6 +214,13 @@ def _with_details(
     name: str, step: Callable[[Connection, bool], int], arguments: argparse.Namespace
 ) -> int:
     return _runner(name, [lambda connection: step(connection, arguments.details)])(arguments)
+
+
+def _with_retry(
+    name: str, step: Callable[[Connection, bool, bool], int], arguments: argparse.Namespace
+) -> int:
+    details, retry = arguments.details, arguments.retry_missing
+    return _runner(name, [lambda connection: step(connection, details, retry)])(arguments)
 
 
 def _runner(name: str, steps: Sequence[Step]) -> Callable[[argparse.Namespace], int]:
@@ -145,6 +281,19 @@ def assets(connection: Connection) -> int:
     return _step("assets", lambda: ingest_assets(connection, REFERENCE / "assets.csv"))
 
 
+def approvals(connection: Connection) -> int:
+    """The decisions from before there was a table. It never changes a decision that is there."""
+
+    def work() -> Run:
+        with recorded(connection, "approvals", BY_HAND) as run:
+            found = read_approvals(REFERENCE)
+            add_missing(connection, found)
+            run.expected = run.received = len(found)
+        return run
+
+    return _step("approvals", work)
+
+
 def _reported(name: str, work: Callable[[], Report], details: bool) -> int:
     """Like `_step`, and then the counts of the report."""
     made: list[Report] = []
@@ -159,10 +308,14 @@ def _reported(name: str, work: Callable[[], Report], details: bool) -> int:
     return code
 
 
+def _only_local() -> None:
+    if os.environ.get("RUN_MODE", "local").strip() != "local":
+        raise JobError("data of Alpaca and Finnhub is only for RUN_MODE=local")
+
+
 def _alpaca() -> Alpaca:
     """The keys are only read here. Real prices stay on the computer of the owner."""
-    if os.environ.get("RUN_MODE", "local").strip() != "local":
-        raise JobError("data of Alpaca is only for RUN_MODE=local")
+    _only_local()
     names = "ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"
     first, second = (os.environ.get(name, "").strip() for name in names)
     if not (first and second):
@@ -170,12 +323,18 @@ def _alpaca() -> Alpaca:
     return Alpaca((first, second))
 
 
-def prices(connection: Connection, details: bool) -> int:
-    return _reported("prices", lambda: ingest_prices(connection, _alpaca(), _now()), details)
+def prices(connection: Connection, details: bool, retry_missing: bool = False) -> int:
+    def work() -> Report:
+        return ingest_prices(connection, _alpaca(), _now(), retry_missing=retry_missing)
+
+    return _reported("prices", work, details)
 
 
-def btc(connection: Connection, details: bool) -> int:
-    return _reported("btc", lambda: ingest_btc(connection, _alpaca(), _now()), details)
+def btc(connection: Connection, details: bool, retry_missing: bool = False) -> int:
+    def work() -> Report:
+        return ingest_btc(connection, _alpaca(), _now(), retry_missing=retry_missing)
+
+    return _reported("btc", work, details)
 
 
 def valuations(connection: Connection, details: bool) -> int:
@@ -197,6 +356,15 @@ def run_trial(arguments: argparse.Namespace) -> int:
         )
 
     return _trial("run", work)
+
+
+def run_names(_: argparse.Namespace) -> int:
+    def work(_: str) -> bool:
+        source = _alpaca()
+        with get_engine().connect() as connection:
+            return names.count_names(connection, source, partial(print, flush=True))
+
+    return _trial("names", work)
 
 
 def drop_trial(_: argparse.Namespace) -> int:
@@ -256,7 +424,11 @@ def sec(connection: Connection) -> int:
         return EXIT_CODES[FAILED]
 
     def work() -> Run:
-        provider = SecEdgar(Files(fetch, SEC_CACHE), *read_reference(REFERENCE))
+        # Without this, a database from before the table would lose the first approvals.
+        add_missing(connection, read_approvals(REFERENCE))
+        connection.commit()
+        decisions = read(connection)
+        provider = SecEdgar(Files(fetch, SEC_CACHE), read_classes(REFERENCE), decisions, _now)
         outcome = ingest_sec(connection, provider, _today())
         report(outcome, print)
         return outcome.run

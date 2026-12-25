@@ -123,6 +123,11 @@ def check_xml(body: bytes) -> None:
         raise ValueError
 
 
+def check_html(body: bytes) -> None:
+    if b"<html" not in body[:5000].lower():
+        raise ValueError
+
+
 class Files:
     """The files of the SEC, from the cache when it has them. No headers are kept."""
 
@@ -191,6 +196,11 @@ class Files:
         name = re.sub(r"\.html?$", "_htm.xml", filing["document"])
         file = f"report-{filing['cik']}-{filing['accn'].replace('-', '')}.xml"
         return self.get(link(filing, name), file, check_xml, changes=False)
+
+    def text(self, filing: Json) -> bytes:
+        """The report as people read it. A filed report never changes."""
+        file = f"text-{filing['cik']}-{filing['accn'].replace('-', '')}.htm"
+        return self.get(link(filing), file, check_html, changes=False)
 
 
 def link(filing: Json, name: str | None = None) -> str:

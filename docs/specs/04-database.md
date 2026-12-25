@@ -110,6 +110,26 @@ CREATE TABLE fundamentals (                 -- ค่าจากงบล้ว
   PRIMARY KEY (instrument_id, as_of, source)
 );
 
+CREATE TABLE share_approvals (              -- การอนุมัติจำนวนหุ้น เพิ่มแถวได้อย่างเดียว (03 ข้อ 3.6)
+  id            bigserial PRIMARY KEY,
+  instrument_id integer NOT NULL REFERENCES instruments(id),
+  decision      text NOT NULL CHECK (decision IN ('approved','revoked')),
+  decided_by    text NOT NULL CHECK (decided_by IN ('owner','system')),
+  decided_at    timestamptz NOT NULL DEFAULT now(),
+  accession     text NOT NULL,              -- งบที่ตัดสิน
+  cover_shares  double precision NOT NULL,  -- จำนวนบนหน้าปก
+  cover_as_of   date NOT NULL,              -- วันที่บนหน้าปก
+  use_shares    double precision NOT NULL CHECK (use_shares > 0), -- จำนวนที่ใช้
+  ratios        text NOT NULL DEFAULT 'ok' CHECK (ratios IN ('ok','after_merger')),
+  unvested_shares double precision,         -- มีค่า = เตือน
+  other_day     date,                       -- วันของจำนวนที่หัก ถ้าไม่ใช่วันเดียวกับหน้าปก
+  method        text NOT NULL,              -- วิธีคิดหรือเหตุผล
+  url           text NOT NULL,              -- ลิงก์งบใน SEC
+  CHECK (use_shares <= cover_shares),
+  CHECK (decision = 'approved' OR decided_by = 'owner')
+);
+CREATE INDEX ON share_approvals (instrument_id);
+
 CREATE TABLE valuations_latest (            -- ค่าที่ผสมราคา คำนวณใหม่ได้เสมอ
   instrument_id integer PRIMARY KEY REFERENCES instruments(id),
   as_of date NOT NULL,
@@ -134,13 +154,14 @@ CREATE TABLE corporate_events (
   UNIQUE (instrument_id, type, event_date)
 );
 
-CREATE TABLE data_gaps (                    -- งวดปันผลที่อาจขาด (03 ข้อ 3.5)
+CREATE TABLE data_gaps (                    -- งวดปันผลที่อาจขาด และวันที่ไม่มีราคา (03 ข้อ 3.4–3.5)
   instrument_id integer NOT NULL REFERENCES instruments(id),
-  kind text NOT NULL CHECK (kind IN ('dividend')),
+  kind text NOT NULL CHECK (kind IN ('dividend','price')),
   gap_start date NOT NULL, gap_end date NOT NULL,
   missing_count smallint NOT NULL,
   source text NOT NULL,
   detected_at timestamptz NOT NULL DEFAULT now(),
+  attempts smallint NOT NULL DEFAULT 0,     -- ผ่านรอบขอซ้ำมาแล้วกี่รอบ ใช้กับ price
   PRIMARY KEY (instrument_id, kind, gap_start)
 );
 
@@ -165,7 +186,7 @@ CREATE TABLE sentiment_daily (
 | `stock_dividend` | หุ้นหลังจ่ายต่อหุ้นก่อนจ่าย (จ่าย 5% = 1.05) `currency` ว่าง |
 
 ### คอลัมน์ของงบจาก SEC
-หลักฐานของคลาสและการอนุมัติอยู่ใน `data/reference/` (03 ข้อ 5) ไม่มีตารางแยก
+หลักฐานของคลาสอยู่ใน `data/reference/` (03 ข้อ 5) ส่วนการอนุมัติอยู่ใน `share_approvals` ซึ่งห้ามแก้หรือลบเหมือน `trials` การยกเลิกคือเพิ่มแถว `revoked`
 - `as_of` คือวันสิ้นงวดของงบ, `shares_outstanding` คือหุ้นทั้งบริษัทในหน่วยของคลาสที่ symbol นี้แทน, `class_shares` รวมคลาสที่ไม่ได้ซื้อขายซึ่งนับเข้าตัวนี้, `equity` เป็นของบริษัทแม่และรวมหุ้นบุริมสิทธิ์ และ `market_cap` คือทั้งบริษัท
 - **เก็บตามที่งบรายงาน** ไม่ปรับ split ที่เกิดหลังงบ `shares_as_of` กับ `filed_at` ใช้ตัดสินตอนคำนวณอัตราส่วน (06 ข้อ 3)
 - บริษัทที่อ่านแล้วแต่ไม่มีค่า มีแถวที่ค่าเป็น `NULL` พร้อมเหตุผล (`accession` และ `filed_at` ว่างเมื่อ CIK ใหม่ยังไม่มีงบ) บริษัทที่อ่านไม่สำเร็จเก็บแถวเดิมไว้
@@ -183,7 +204,7 @@ CREATE TABLE sentiment_daily (
 
 - ค่าที่ว่างต้องมี `empty` เสมอ และไม่พบข้อมูลต้องแยกจาก 0 คำเตือนใช้รูปแบบ `code` กับ `args` เดียวกับ 05 ข้อ 6
 - **D/E และหนี้ที่มีค่า** ต้องมี `DEBT_MAY_BE_INCOMPLETE` ทุกแถวที่ `source` เป็น `sec_edgar`
-- `shares_outstanding` ที่พักไว้ (`FAR_FROM_AVERAGE`, `APPROVAL_EXPIRED`) มี `cover`, `average` และ `last_approved` ให้เจ้าของตรวจ และมี `cover_to_balance` เมื่อหน้าปกต่างจากงบดุล 2–10%
+- `shares_outstanding` ที่รออนุมัติ ทั้งที่ว่าง (`FAR_FROM_AVERAGE`, `APPROVAL_EXPIRED`, `APPROVAL_REVOKED`) และที่ใช้จำนวนเดิม (คำเตือน `SHARES_WAIT_FOR_APPROVAL`) มี `cover`, `cover_as_of`, `average`, `proposed`, `method`, `url` และ `last_approved` ให้เจ้าของตรวจ และมี `cover_to_balance` เมื่อหน้าปกต่างจากงบดุล 2–10%
 - `equity` ที่หัก NCI มี `total` และ `left_out` ส่วนที่ขัดกันมี `lines`
 
 ## 2. งานวิเคราะห์
@@ -435,6 +456,10 @@ CREATE TRIGGER forward_append_only BEFORE UPDATE OR DELETE ON forward_signals
   FOR EACH ROW EXECUTE FUNCTION reject_change();
 CREATE TRIGGER forward_no_truncate BEFORE TRUNCATE ON forward_signals
   FOR EACH STATEMENT EXECUTE FUNCTION reject_change();
+CREATE TRIGGER share_approvals_append_only BEFORE UPDATE OR DELETE ON share_approvals
+  FOR EACH ROW EXECUTE FUNCTION reject_change();
+CREATE TRIGGER share_approvals_no_truncate BEFORE TRUNCATE ON share_approvals
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_change();
 ```
 
 `trials` และ `forward_signals` แก้หรือลบไม่ได้ จึงลบ `strategy_families` หรือ `backtest_runs` ที่มี trials ไม่ได้ ใช้ `is_hidden` แทน
@@ -488,11 +513,18 @@ qts purge --source alpaca
 | `audit_reports` | คงไว้ มีเฉพาะค่าสรุปตามกฎข้อ 5 |
 | `jobs` ของ owner | `result` เป็น `NULL` แถวและ `request` ยังอยู่ เพราะใช้นับเพื่อนบ้านของ sensitivity |
 | `trials`, `forward_signals` | ลบไม่ได้ และไม่มีราคาตามกฎข้อ 5 |
-| ไฟล์ | `data/raw/` ของแหล่งนี้, `data/snapshots/` และ `data/private/` ที่ใช้แหล่งนี้หรือไม่ระบุแหล่ง |
+| `ingest_runs`, `share_approvals` และตารางที่เหลือ | คงไว้ รายชื่อพร้อมเหตุผลอยู่ใน `pipelines/jobs/purge.py` |
+| ไฟล์ | `data/raw/<แหล่ง>/`, `data/raw/<แหล่ง>_…/` (เช่น `alpaca_spike`) และไฟล์ใน `data/snapshots/` กับ `data/private/` ที่ `manifest.json` ระบุแหล่งนี้ แม้มีแหล่งอื่นด้วย |
+| ไฟล์ที่ไม่ระบุแหล่ง | **ไม่ลบ** พิมพ์โฟลเดอร์ จำนวน และวิธีจัดการ แล้วคืน exit code `3` |
+| ฐานข้อมูลทดลอง | ลบเมื่อแหล่งคือ `alpaca` และฐานมีเครื่องหมายของ `qts trial` เท่านั้น ถ้าไม่มีเครื่องหมายให้บอกและคืน `3` |
 | `backups/` | `qts backup` ไม่มีข้อมูลตลาดอยู่แล้ว (10 ข้อ 8) คำสั่งแจ้งถ้าพบไฟล์อื่นในโฟลเดอร์ ไม่ลบให้เอง |
 
-- ฐานข้อมูลลบใน transaction เดียว แล้วจึงลบไฟล์และรัน `VACUUM` รันซ้ำได้
+- **โฟลเดอร์ใน `data/raw/`:** ชื่อบอกแหล่ง คือชื่อแหล่งเองหรือขึ้นต้นด้วย `<แหล่ง>_` โฟลเดอร์ของแหล่งอื่นที่รู้จัก (`KNOWN` ใน `pipelines/jobs/purge.py` เช่น `sec_edgar`, `yfinance_spike`, `gemini_spike`) ไม่ลบและไม่เตือน ชื่ออื่นถือเป็นไฟล์ที่ไม่ระบุแหล่ง เว้นแต่มี `manifest.json` ระบุไว้
+- **ระบุแหล่งของไฟล์:** `manifest.json` ในโฟลเดอร์มี `{"sources": ["alpaca", …]}` มีผลกับโฟลเดอร์ย่อยด้วย เว้นแต่โฟลเดอร์ย่อยมีไฟล์ของตัวเอง ถ้าอ่านไม่ได้หรือรายการว่างถือว่าไม่ระบุแหล่ง คำสั่งที่เขียนไฟล์ลง `data/snapshots/` หรือ `data/private/`ต้องเขียน `manifest.json` ก่อนไฟล์อื่น
+- **ลบเฉพาะไฟล์ในโฟลเดอร์ข้างบน ห้ามตาม symlink** พบ symlink ให้พิมพ์ที่อยู่ ไม่ลบ และคืน `3`
+- แสดงจำนวนแถวและไฟล์ทั้งหมดก่อน แล้วจึงถามให้พิมพ์ชื่อแหล่ง
+- ฐานข้อมูลลบใน transaction เดียว แล้วจึงลบไฟล์ ฐานข้อมูลทดลอง และรัน `VACUUM FULL` เพราะแถวที่ลบยังอยู่ในดิสก์จนกว่าจะรัน รันซ้ำได้
 - ไม่แตะข้อมูลเดโม, watchlist, พอร์ต และการตั้งแจ้งเตือน
 - จบแล้วนับใหม่ ถ้ายังเหลือให้ตอบว่าไม่สำเร็จและบอกตาราง
-- สิ่งที่คำสั่งลบให้ไม่ได้ ต้องพิมพ์บอกเจ้าของ: key ในเว็บของผู้ให้บริการและใน `.env` (ถ้าไม่เอาออก `qts daily` จะดึงใหม่), อีเมลแจ้งเตือนแบบละเอียดที่ส่งไปแล้ว และ backup ของเครื่อง
+- สิ่งที่คำสั่งลบให้ไม่ได้ ต้องพิมพ์บอกเจ้าของ: key ในเว็บของผู้ให้บริการและใน `.env` (ถ้าไม่เอาออก `qts daily` จะดึงใหม่), อีเมลแจ้งเตือนแบบละเอียดที่ส่งไปแล้ว, backup ของเครื่อง และไฟล์ใน worktree อื่นของ repo นี้ (ต้องรันคำสั่งในนั้นด้วย)
 - รันเมื่อ `RUN_MODE=hosted` ไม่ได้ เพราะไม่มีข้อมูลเหล่านี้

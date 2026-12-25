@@ -2,15 +2,19 @@
 
 import csv
 from collections import Counter
-from datetime import date
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from itertools import permutations
 from pathlib import Path
 from typing import Any
 
 import pytest
+from app.db.approvals import OWNER, SYSTEM, Approval, Decisions
 
+from pipelines.providers.sec_edgar import ReferenceFileError, read_approvals
 from pipelines.providers.sec_edgar import _facts as sec
 from pipelines.providers.sec_edgar import _rules as rules
+from pipelines.providers.sec_edgar._cover import AMBIGUOUS, FOUND, NOT_READ, NOTHING, Cover
 from pipelines.providers.sec_edgar._rules import Row
 
 REFERENCE = Path(__file__).resolve().parents[2] / "data/reference"
@@ -103,33 +107,149 @@ def test_a_tiny_class_may_have_no_average() -> None:
     assert rules.shares(found({"A": 5000, "B": 900}, {"A": 4990}), "TW", known)["compare"] is None
 
 
-def approval(accession: str, use: str) -> dict[str, str]:
-    row = {"symbol": "TW", "accession": accession, "cover_shares": "115", "use_shares": use}
+NOW = datetime(2026, 11, 2, tzinfo=UTC)
+
+
+def approval(accession: str, use: float, cover: float = 115, **more: Any) -> Approval:
+    one = Approval(
+        symbol="TW",
+        accession=accession,
+        cover_shares=cover,
+        cover_as_of=date(2026, 7, 20),
+        use_shares=use,
+        method="written in the report",
+        url="u",
+        decided_by=OWNER,
+        decided_at=datetime(2026, 10, 30, tzinfo=UTC),
+    )
+    return replace(one, **more)
+
+
+def counted(cover: float, average: float | None = 100) -> sec.Json:
     return {
-        **row,
-        "ratios": "ok",
-        "unvested_shares": "",
-        "other_day": "",
-        "reason": "written in the report",
-        "approved_at": "2026-10-30",
+        "company": cover,
+        "symbol": cover,
+        "as_of": "2026-10-20",
+        "average": average,
+        "compare": average,
     }
 
 
+def hold(
+    result: sec.Json,
+    accession: str,
+    *approvals: Approval,
+    blocked: bool = False,
+    cover: Cover | None = None,
+) -> sec.Json:
+    def read(count: float, day: date) -> Cover:
+        assert cover is not None, "the cover must not be read"
+        assert (count, day) == (result["symbol"], date(2026, 10, 20))
+        return cover
+
+    decisions = Decisions(list(approvals), frozenset({"TW"} if blocked else ()))
+    return rules.hold(result, "TW", rules.Report(accession, "https://x", NOW), decisions, read)
+
+
+SILENT = Cover(NOTHING)
+
+
+def codes(result: sec.Json) -> list[str]:
+    return [warning["code"] for warning in result.get("warnings", [])]
+
+
 def test_a_count_far_from_the_average_is_held() -> None:
-    near = {"company": 109.0, "symbol": 109.0, "compare": 100.0}
-    distant = {"company": 115.0, "symbol": 115.0, "compare": 100.0}
-    assert "reason" not in rules.hold(near, "TW", "1", [])
-    assert rules.hold(distant, "TW", "1", [])["held"]
-    assert rules.hold({**near, "compare": None}, "TW", "1", [])["reason"] == "NOTHING_TO_COMPARE"
+    assert "reason" not in hold(counted(109), "1")
+    found = hold(counted(115), "1", cover=SILENT)
+    assert (found["held"], found["reason"]) == (True, "FAR_FROM_AVERAGE")
+    assert hold(counted(109, None), "1")["reason"] == "NOTHING_TO_COMPARE"
 
 
 def test_an_approval_is_only_for_one_report_and_one_number() -> None:
-    distant = {"company": 115.0, "symbol": 115.0, "compare": 100.0}
-    assert "reason" not in rules.hold(distant, "TW", "1", [approval("1", "115")])
-    assert rules.hold(distant, "TW", "1", [approval("1", "103")])["symbol"] == 103
-    assert rules.hold(distant, "TW", "2", [approval("1", "115")])["held"]
-    other = {**distant, "company": 130.0, "symbol": 130.0}
-    assert rules.hold(other, "TW", "1", [approval("1", "115")])["held"]
+    assert "held" not in hold(counted(115), "1", approval("1", 115))
+    assert hold(counted(115), "1", approval("1", 103))["symbol"] == 103
+    assert hold(counted(115), "2", approval("1", 115), cover=SILENT)["held"]
+    assert hold(counted(130), "1", approval("1", 115), cover=SILENT)["held"]
+
+
+@pytest.mark.parametrize(
+    ("left_out", "automatic"), [(15, True), (14.1, True), (16, True), (13.9, False), (16.1, False)]
+)
+def test_the_cover_can_approve_only_a_number_near_the_average(
+    left_out: float, automatic: bool
+) -> None:
+    found = hold(counted(115), "2", cover=Cover(FOUND, left_out, "includes"))
+    new = found.get("new_approval")
+    assert (new is not None) == automatic
+    if new:
+        assert (new.use_shares, new.decided_by, new.accession) == (115 - left_out, SYSTEM, "2")
+        assert (new.cover_as_of, new.url, new.decided_at) == (date(2026, 10, 20), "https://x", NOW)
+        assert codes(found) == ["SHARES_AUTO_APPROVED"]
+        assert found["warnings"][0]["args"]["url"] == "https://x"
+        assert "held" not in found
+        # The next run has the stored row, and the same result without the cover.
+        again = hold(counted(115), "2", new)
+        assert (again["symbol"], again["warnings"]) == (found["symbol"], found["warnings"])
+    else:
+        assert found["reason"] == "FAR_FROM_AVERAGE"
+
+
+def test_what_is_never_approved_automatically() -> None:
+    good = Cover(FOUND, 15, "includes")
+    assert "new_approval" in hold(counted(115), "2", cover=good)
+    for unclear in (SILENT, Cover(AMBIGUOUS), Cover(NOT_READ)):
+        assert "new_approval" not in hold(counted(115), "2", cover=unclear)
+    assert "new_approval" not in hold(counted(115), "2", blocked=True, cover=good)
+    # Only the balance sheet to compare with, which is of another day.
+    balance = {**counted(115), "average": None}
+    assert "new_approval" not in hold(balance, "2", cover=good)
+    # The owner said more about the last report than a cover can say.
+    for more in (
+        {"unvested_shares": 5.0},
+        {"other_day": date(2025, 12, 31)},
+        {"ratios": "after_merger"},
+    ):
+        last = approval("1", 100, **more)
+        assert "new_approval" not in hold(counted(115), "2", last, cover=good)
+    assert "new_approval" in hold(counted(115), "2", approval("1", 100), cover=good)
+    # Several classes: the cover has one number for each. It is not read at all.
+    classes = {**counted(115), "company": 230}
+    assert "new_approval" not in hold(classes, "2")
+
+
+def test_while_it_waits_the_last_number_is_used() -> None:
+    last = approval("1", 98, cover=118)
+    found = hold(counted(120), "2", last, cover=SILENT)
+    assert (found["company"], found["symbol"], found["cover"]) == (98, 98, 120)
+    assert "reason" not in found
+    assert found["held"]
+    waiting = rules.warning(rules.WAITING, shares=98, as_of="2026-07-20", accession="1")
+    assert found["warnings"] == [waiting]
+    unvested = replace(last, unvested_shares=9.8)
+    assert codes(hold(counted(120), "2", unvested, cover=SILENT)) == [
+        "SHARES_WAIT_FOR_APPROVAL",
+        "UNVESTED_SHARES",
+    ]
+
+
+@pytest.mark.parametrize(("cover", "empty"), [(105, False), (95, False), (105.1, True), (94, True)])
+def test_a_cover_that_moved_more_than_five_percent_is_empty(cover: float, empty: bool) -> None:
+    found = hold(counted(cover), "2", approval("1", 90, cover=100), cover=SILENT)
+    assert found["held"]
+    assert found.get("reason") == ("APPROVAL_EXPIRED" if empty else None)
+
+
+def test_ratios_of_after_a_merger_stay_empty_while_it_waits() -> None:
+    last = approval("1", 115, ratios="after_merger")
+    for cover in (116, 150):
+        found = hold(counted(cover), "2", last, cover=SILENT)
+        assert (found["held"], found["after_merger"]) == (True, True)
+
+
+def test_an_approval_that_was_taken_back_waits_also_near_the_average() -> None:
+    assert hold(counted(105), "2", blocked=True, cover=SILENT)["reason"] == "APPROVAL_REVOKED"
+    found = hold(counted(105), "2", approval("1", 98, cover=104), blocked=True, cover=SILENT)
+    assert (found["symbol"], codes(found)) == (98, ["SHARES_WAIT_FOR_APPROVAL"])
 
 
 def test_eps_of_the_listed_class_only() -> None:
@@ -380,46 +500,35 @@ def test_eps_with_the_history_of_another_company_is_empty() -> None:
 
 
 def test_an_approval_can_warn_or_keep_the_ratios_empty() -> None:
-    distant = {"company": 115.0, "symbol": 115.0, "compare": 100.0}
-    unvested = {**approval("1", "115"), "unvested_shares": "23"}
-    assert rules.hold(distant, "TW", "1", [unvested])["warnings"] == [
+    unvested = approval("1", 115, unvested_shares=23)
+    assert hold(counted(115), "1", unvested)["warnings"] == [
         rules.warning("UNVESTED_SHARES", shares=23.0, share=0.2)
     ]
-    earlier = {**approval("1", "103"), "other_day": "2025-12-31"}
-    assert rules.hold(distant, "TW", "1", [earlier])["warnings"] == [
+    earlier = approval("1", 103, other_day=date(2025, 12, 31))
+    assert hold(counted(115), "1", earlier)["warnings"] == [
         rules.warning("SHARES_LEFT_OUT_OF_OTHER_DAY", shares=12.0, day="2025-12-31")
     ]
-    merged = {**approval("1", "115"), "ratios": "after_merger"}
-    assert rules.hold(distant, "TW", "1", [merged])["after_merger"]
+    assert hold(counted(115), "1", approval("1", 115, ratios="after_merger"))["after_merger"]
 
 
 @pytest.mark.parametrize(
-    ("last", "count", "reason"),
+    ("last", "count", "held"),
     [
-        (approval("1", "115"), 105.0, None),  # approved as it was: only the 10% counts
-        (approval("1", "115"), 115.0, "APPROVAL_EXPIRED"),
-        (approval("1", "103"), 105.0, "APPROVAL_EXPIRED"),  # left shares out
-        ({**approval("1", "115"), "unvested_shares": "23"}, 105.0, "APPROVAL_EXPIRED"),
-        (None, 115.0, "FAR_FROM_AVERAGE"),
+        (approval("1", 115), 105.0, False),  # approved as it was: only the 10% counts
+        (approval("1", 115), 115.0, True),
+        (approval("1", 103), 105.0, True),  # left shares out
+        (approval("1", 115, unvested_shares=23), 105.0, True),
     ],
 )
-def test_a_new_report_needs_a_new_approval(
-    last: Row | None, count: float, reason: str | None
-) -> None:
-    result = {"company": count, "symbol": count, "compare": 100.0}
-    found = rules.hold(result, "TW", "2", [last] if last else [])
-    assert found.get("reason") == reason
-    if reason:
-        assert (found["held"], found["last"], found["symbol"]) == (True, last, count)
+def test_a_new_report_needs_a_new_approval(last: Approval, count: float, held: bool) -> None:
+    found = hold(counted(count), "2", last, cover=SILENT)
+    assert found.get("held", False) == held
 
 
 def test_the_newest_approval_decides() -> None:
-    result = {"company": 105.0, "symbol": 105.0, "compare": 100.0}
-    rows = [approval("1", "103"), {**approval("2", "115"), "approved_at": "2027-02-01"}]
-    assert "reason" not in rules.hold(result, "TW", "3", rows)
-    assert rules.hold(result, "TW", "3", [{**rows[0], "approved_at": "2027-03-01"}, rows[1]])[
-        "held"
-    ]
+    first, second = approval("1", 103), approval("2", 115)
+    assert "held" not in hold(counted(105), "3", first, second)
+    assert hold(counted(105), "3", second, first, cover=SILENT)["held"]
 
 
 def test_the_balance_sheet_number_is_the_one_near_the_average() -> None:
@@ -430,15 +539,39 @@ def test_the_balance_sheet_number_is_the_one_near_the_average() -> None:
 
 
 def test_the_approvals_have_their_source() -> None:
-    for r in read_csv("sec_share_approvals.csv"):
-        assert r["source"].startswith("https://www.sec.gov/Archives/edgar/data/")
-        assert r["accession"].replace("-", "") in r["source"]
-        assert float(r["use_shares"]) <= float(r["cover_shares"])
-        assert r["ratios"] in {"ok", "after_merger"}
-        assert r["reason"]
-        date.fromisoformat(r["approved_at"])
-    other_day = [r["symbol"] for r in read_csv("sec_share_approvals.csv") if r["other_day"]]
-    assert other_day == ["LLY"]  # the owner approves each exception to the rule of the same day
+    found = read_approvals(REFERENCE)
+    assert len(found) == 8
+    for one in found:
+        assert one.url.startswith("https://www.sec.gov/Archives/edgar/data/")
+        assert one.accession.replace("-", "") in one.url
+        assert one.decided_by == OWNER
+    # The owner approves each exception to the rule of the same day.
+    assert [one.symbol for one in found if one.other_day] == ["LLY"]
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("use_shares", "116"),
+        ("use_shares", ""),
+        ("reason", ""),
+        ("approved_at", ""),
+        ("cover_as_of", "x"),
+        ("ratios", "x"),
+    ],
+)
+def test_an_approval_that_is_not_complete_is_refused(
+    tmp_path: Path, column: str, value: str
+) -> None:
+    row = {
+        **{"symbol": "TW", "accession": "1", "cover_shares": "115", "cover_as_of": "2026-10-20"},
+        **{"use_shares": "103", "ratios": "ok", "unvested_shares": "", "other_day": ""},
+        **{"reason": "r", "source": "u", "approved_at": "2026-10-30", column: value},
+    }
+    lines = ",".join(row), ",".join(row.values())
+    (tmp_path / "sec_share_approvals.csv").write_text("\n".join(lines))
+    with pytest.raises(ReferenceFileError, match="the row of TW"):
+        read_approvals(tmp_path)
 
 
 def test_short_term_debt_must_have_the_same_day() -> None:

@@ -168,3 +168,110 @@ def test_dividends_of_a_day_in_two_currencies_are_not_added() -> None:
 def test_an_unknown_part_of_the_answer_is_an_error() -> None:
     with pytest.raises(SourceError, match="not the expected content"):
         actions(new_things=[{"symbol": "AA"}]).events(["AA"])
+
+
+# --- a company that changed its symbol
+
+CHANGE = {
+    "old_symbol": "OLD",
+    "new_symbol": "AA",
+    "old_cusip": "C-OLD",
+    "new_cusip": "C-NEW",
+    "process_date": "2026-06-01",
+}
+
+
+def paid(symbol: str, day: str, cusip: str | None, rate: float = 1, **more: Any) -> dict[str, Any]:
+    return {"symbol": symbol, "ex_date": day, "cusip": cusip, "rate": rate, **more}
+
+
+def renamed(
+    old: list[dict[str, Any]],
+    new: list[dict[str, Any]] | None = None,
+    changes: list[dict[str, Any]] | None = None,
+) -> tuple[Alpaca, list[Any]]:
+    asked: list[Any] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        asked.append((params["symbols"], "name_change" in params["types"]))
+        parts: dict[str, Any] = {"cash_dividends": old}
+        if "name_change" in params["types"]:
+            names = [CHANGE] if changes is None else changes
+            parts = {"cash_dividends": new or [], "name_changes": names}
+        return httpx.Response(200, json={"corporate_actions": parts, "next_page_token": None})
+
+    source = Alpaca(KEYS, httpx.MockTransport(answer), clock=lambda: NOW, sleep=lambda _: None)
+    return source, asked
+
+
+def amounts(source: Alpaca, symbol: str = "AA") -> dict[str, float] | None:
+    events = source.events(["AA", "BB"])[symbol]
+    return None if events is None else {str(event.day): event.amount for event in events}
+
+
+def test_dividends_with_the_old_symbol_are_used() -> None:
+    source, asked = renamed(
+        [paid("OLD", "2026-02-02", "C-OLD"), paid("OLD", "2026-05-29", "C-OLD", 2)],
+        [paid("AA", "2026-08-03", "C-NEW", 3)],
+    )
+    assert amounts(source) == {"2026-02-02": 1, "2026-05-29": 2, "2026-08-03": 3}
+    assert asked == [("AA,BB", True), ("OLD", False)]
+    assert source.from_old_symbols == 2
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        paid("OLD", "2026-02-02", "C-OTHER"),  # another company with that symbol
+        paid("OLD", "2026-02-02", None),
+        paid("OLD", "2026-06-01", "C-OLD"),  # not before the change
+        paid("OLD", "2026-07-01", "C-OLD"),
+        paid("ELSE", "2026-02-02", "C-OLD"),
+    ],
+)
+def test_other_items_of_the_old_symbol_are_not_used(row: dict[str, Any]) -> None:
+    source, _ = renamed([row])
+    assert (amounts(source), source.from_old_symbols) == ({}, 0)
+
+
+@pytest.mark.parametrize("cusip", ["C-OLD", None])
+def test_a_dividend_in_both_answers_counts_once(cusip: str | None) -> None:
+    source, _ = renamed([paid("OLD", "2026-02-02", "C-OLD")], [paid("AA", "2026-02-02", cusip)])
+    assert amounts(source) == {"2026-02-02": 1}
+
+
+def test_two_dividends_of_a_day_with_the_old_symbol_are_added() -> None:
+    row = paid("OLD", "2026-02-02", "C-OLD")
+    source, _ = renamed([row, {**row, "special": True}], changes=[CHANGE, CHANGE])
+    assert amounts(source) == {"2026-02-02": 2}
+
+
+def test_a_symbol_of_ours_can_be_an_old_one() -> None:
+    """BB was the symbol of AA before."""
+    source, _ = renamed(
+        [paid("BB", "2026-02-02", "C-OLD"), paid("BB", "2026-08-03", "C-BB")],
+        [paid("BB", "2026-08-03", "C-BB")],
+        [{**CHANGE, "old_symbol": "BB"}],
+    )
+    assert amounts(source) == {"2026-02-02": 1}
+    assert amounts(source, "BB") == {"2026-08-03": 1}
+
+
+@pytest.mark.parametrize("change", [{"process_date": None}, {"process_date": "x"}])
+def test_a_change_that_cannot_be_read_keeps_the_symbol_as_it_was(change: dict[str, Any]) -> None:
+    source, _ = renamed([], changes=[{**CHANGE, **change}])
+    assert amounts(source) is None
+    assert amounts(source, "BB") == {}
+
+
+def test_an_old_item_that_cannot_be_read_is_not_left_out_in_silence() -> None:
+    source, _ = renamed([paid("OLD", "2026-02-02", "C-OLD", 0)])
+    assert amounts(source) is None
+
+
+@pytest.mark.parametrize("change", [{"old_cusip": None}, {"new_symbol": "ZZ"}])
+def test_without_a_usable_change_nothing_more_is_asked(change: dict[str, Any]) -> None:
+    source, asked = renamed([], changes=[{**CHANGE, **change}])
+    assert amounts(source) == {}
+    assert len(asked) == 1

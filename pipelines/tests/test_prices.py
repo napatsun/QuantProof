@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -367,6 +368,140 @@ def test_flags_and_missing_days(ready: Engine, fake: Fake, ingest: Ingest) -> No
     assert report.codes["QUALITY_FLAG_1"] == ["AA 2026-03-02"]
 
 
+GONE = date(2026, 5, 1)
+GAPS = "SELECT gap_start, attempts FROM data_gaps WHERE kind = 'price' ORDER BY gap_start"
+
+
+def gap_rows(engine: Engine) -> list[tuple[date, int]]:
+    return [(row.gap_start, row.attempts) for row in query(engine, GAPS)]
+
+
+def windows(fake: Fake) -> list[tuple[str, str, str]]:
+    """The requests for old days in the last run: not the newest week, not a whole history."""
+    found = []
+    for request in fake.asked:
+        start = request.url.params.get("start", "")[:10]
+        if request.url.path.endswith("/bars") and "2026-02-01" < start < "2026-11-01":
+            found.append((request.url.params["symbols"], start, request.url.params["end"][:10]))
+    fake.asked.clear()
+    return found
+
+
+def test_a_missing_day_is_asked_again_for_a_month(
+    ready: Engine, fake: Fake, ingest: Ingest
+) -> None:
+    fake.stocks["AA"].missing = {GONE}
+    ingest()
+    assert gap_rows(ready) == [(GONE, 0)]
+    fake.asked.clear()
+    asked = []
+    for days in range(45):
+        fake.now = after(days)
+        report = ingest()
+        assert report.run.status == "succeeded"
+        assert report.codes["MISSING_DAY"] == ["AA 2026-05-01"]  # also after it was given up
+        if found := windows(fake):
+            assert found == [("AA", "2026-04-24", "2026-05-09")] * 2  # both kinds of prices
+            asked.append(days)
+    assert asked == [1, 3, 7, 14, 30]
+    assert gap_rows(ready) == [(GONE, 5)]
+    assert "not asked again any more: 1" in "\n".join(report.facts)
+
+
+def test_a_run_that_comes_late_asks_once(ready: Engine, fake: Fake, ingest: Ingest) -> None:
+    fake.stocks["AA"].missing = {GONE}
+    ingest()
+    fake.asked.clear()
+    for days, count in ((10, 2), (11, 0), (14, 2), (60, 2), (61, 0)):
+        fake.now = after(days)
+        ingest()
+        assert len(windows(fake)) == count
+
+
+def test_a_missing_day_that_is_there_later(ready: Engine, fake: Fake, ingest: Ingest) -> None:
+    """The result is the same as if the day had never been missing."""
+    stock = fake.stocks["AA"]
+    level = stock.level
+    prices = {"o": level * 2, "h": level * 2, "l": level * 2, "c": level * 2}
+    stock.changes = {day: prices for day in (GONE, date(2026, 5, 4), date(2026, 5, 5))}
+    ingest()
+    good = bars(ready, "AA")
+    assert (good["2026-05-01"].quality_flag, good["2026-05-04"].quality_flag) == (2, 0)
+    with ready.begin() as connection:
+        connection.exec_driver_sql("DELETE FROM prices_daily")
+    stock.missing = {GONE}
+    ingest()
+    assert bars(ready, "AA")["2026-05-04"].quality_flag == 2  # the jump is seen a day late
+    stock.missing = set()
+    fake.now = after(1)
+    fake.asked.clear()
+    report = ingest()
+    assert "missing days asked again: 1, filled: 1" in "\n".join(report.facts)
+    assert len(windows(fake)) == 2
+    found = bars(ready, "AA")
+    del found["2026-12-17"]
+    assert found == good
+    assert (gap_rows(ready), report.count("MISSING_DAY")) == ([], 0)
+
+
+def test_a_missing_day_on_another_basis_needs_the_whole_history(
+    ready: Engine, fake: Fake, ingest: Ingest
+) -> None:
+    stock = fake.stocks["AA"]
+    stock.missing = {GONE}
+    ingest()
+    with ready.begin() as connection:  # what was stored is not what the source says now
+        connection.exec_driver_sql(
+            "UPDATE prices_daily SET adj_close = adj_close * 0.9 WHERE date < '2026-06-01'"
+        )
+    stock.missing = set()
+    fake.now = after(1)
+    ingest()
+    found = bars(ready, "AA")
+    assert "2026-05-01" in found
+    assert all(row.adj_close == pytest.approx(row.close) for row in found.values())
+    # A symbol without a missing day is not read again.
+    assert bars(ready, "BB")["2026-05-01"].adj_close != bars(ready, "BB")["2026-05-01"].close
+
+
+def test_a_missing_day_that_cannot_be_read_now(ready: Engine, fake: Fake, ingest: Ingest) -> None:
+    fake.stocks["AA"].missing = {GONE}
+    ingest()
+    fake.now = after(1)
+    fake.broken = {"2026-04-24": 400}
+    report = ingest()
+    assert (report.run.status, report.count("MISSING_DAY_NOT_READ")) == ("succeeded", 1)
+    assert gap_rows(ready) == [(GONE, 0)]
+    fake.broken = {}
+    ingest()
+    assert gap_rows(ready) == [(GONE, 1)]
+
+
+def test_the_owner_can_ask_for_all_missing_days(ready: Engine, fake: Fake, ingest: Ingest) -> None:
+    fake.stocks["AA"].missing = {GONE}
+    ingest()
+    fake.asked.clear()
+    ingest(partial(ingest_prices, retry_missing=True))
+    assert len(windows(fake)) == 2
+    assert gap_rows(ready) == [(GONE, 0)]  # the times that are planned stay
+
+
+def test_missing_days_near_each_other_are_one_request(
+    ready: Engine, fake: Fake, ingest: Ingest
+) -> None:
+    days = {date(2026, 5, day) for day in range(1, 23)}
+    fake.stocks["AA"].missing = fake.stocks["BB"].missing = days
+    ingest()
+    assert ingest().count("DIVIDEND_GAP") == 0
+    fake.now = after(1)
+    fake.asked.clear()
+    fake.stocks["AA"].missing = {date(2026, 5, 6)}
+    ingest()
+    assert windows(fake) == [("AA,BB", "2026-04-24", "2026-05-30")] * 2
+    assert "2026-05-22" in bars(ready, "AA")
+    assert {row.gap_start for row in query(ready, GAPS)} >= {date(2026, 5, 6)}
+
+
 def test_a_split_that_the_prices_do_not_have_yet(ready: Engine, fake: Fake, ingest: Ingest) -> None:
     ingest()
     fake.now = after(1)
@@ -461,6 +596,28 @@ def test_btc_keeps_a_good_day(ready: Engine, fake: Fake, ingest: Ingest) -> None
     report = ingest(ingest_btc)
     assert (report.run.status, report.count("BAD_PRICE")) == ("partial", 2)
     assert bars(ready, "BTC/USD") == before
+
+
+def test_btc_fills_a_missing_day(ready: Engine, fake: Fake, ingest: Ingest) -> None:
+    ingest(ingest_btc)
+    good = bars(ready, "BTC/USD")
+    with ready.begin() as connection:
+        connection.exec_driver_sql("DELETE FROM prices_daily")
+    coin = fake.stocks["BTC/USD"]
+    coin.missing = {date(2026, 11, 20)}
+    ingest(ingest_btc)
+    ingest()  # the job of the stocks does not touch the days of the coin
+    assert gap_rows(ready) == [(date(2026, 11, 20), 0)]
+    fake.now = after(1)
+    assert ingest(ingest_btc).codes["MISSING_DAY"] == ["BTC/USD 2026-11-20"]
+    assert gap_rows(ready) == [(date(2026, 11, 20), 1)]
+    coin.missing = set()
+    fake.now = after(2)
+    assert ingest(ingest_btc).count("MISSING_DAY") == 1  # not due
+    fake.now = after(3)
+    assert ingest(ingest_btc).count("MISSING_DAY") == 0
+    assert bars(ready, "BTC/USD").items() >= good.items()
+    assert gap_rows(ready) == []
 
 
 # --- valuations
@@ -703,7 +860,8 @@ def test_reference_keeps_other_sources(
         connection.exec_driver_sql("UPDATE instruments SET sources = '{x}' WHERE symbol = 'SPY'")
     rows = "AA,A,Energy,2020-01-01,", "BB,B,Energy,2020-01-01,"
     members(tmp_path / "sp500.csv", *rows)
-    (tmp_path / "assets.csv").write_text((cli.REFERENCE / "assets.csv").read_text())
+    for name in ("assets.csv", "sec_share_approvals.csv"):
+        (tmp_path / name).write_text((cli.REFERENCE / name).read_text())
     monkeypatch.setattr(cli, "REFERENCE", tmp_path)
     for _ in range(2):
         assert main(["ingest", "reference"]) == 0
@@ -712,6 +870,8 @@ def test_reference_keeps_other_sources(
     assert found["BB"] == ["wikipedia"]
     assert found["SPY"] == ["x", "manual"]
     (tmp_path / "assets.csv").write_text("market,symbol\nUS,SPY\n")
+    assert main(["ingest", "reference"]) == 1
+    (tmp_path / "sec_share_approvals.csv").unlink()
     assert main(["ingest", "reference"]) == 1
 
 

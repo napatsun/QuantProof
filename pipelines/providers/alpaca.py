@@ -30,6 +30,7 @@ SECONDS_BETWEEN = 0.65  # at most 93 requests in a minute, the plan allows 200
 NEW_YORK = ZoneInfo("America/New_York")
 
 SPLIT, ALL = "split", "all"
+TYPES = ("cash_dividend", "forward_split", "reverse_split", "spin_off", "stock_dividend")
 
 type Json = dict[str, Any]
 
@@ -73,6 +74,8 @@ class Alpaca:
     ) -> None:
         self.clock, self.sleep = clock, sleep
         self.requests = 0
+        self.from_old_symbols = 0
+        """Items that the source only has with the symbol that a company had before."""
         self.http = httpx.Client(
             base_url=HOST,
             headers={
@@ -134,28 +137,49 @@ class Alpaca:
     # --- Corporate actions
 
     def events(self, symbols: Sequence[str]) -> dict[str, list[Event] | None]:
-        """All events of each symbol since 2016. None if one of them cannot be read."""
-        params = {
-            "symbols": ",".join(symbols),
-            "types": "cash_dividend,forward_split,reverse_split,spin_off,stock_dividend",
-            "start": str(FIRST_DAY),
-            "end": str(self.clock().date() + AHEAD),
-            "limit": 1000,
-        }
+        """All events of each symbol since 2016. None if one of them cannot be read.
+
+        The source keeps what happened before a change of the symbol with the old one. Such an
+        item is used if it is of before the change and has the CUSIP of before it: the old symbol
+        can be that of another company at another time.
+        """
         found: dict[str, list[Event]] = {symbol: [] for symbol in symbols}
         unreadable = set()
-        for page in self._pages(ACTIONS, params):
-            with _expected():
-                for kind, rows in (page.get("corporate_actions") or {}).items():
-                    names = SYMBOL_OF[kind]
-                    for row in rows:
-                        symbol = next((row[n] for n in names if row.get(n) in found), None)
-                        if symbol is None:  # the new company of a spin-off, for example
-                            continue
-                        try:
+        renames: set[tuple[str, str, str, date]] = set()
+        known = set()  # some items have no CUSIP, so the same day is enough to be the same item
+        with _expected():
+            for kind, row in self.actions((*TYPES, "name_change"), symbols=symbols):
+                names = ("new_symbol",) if kind == "name_changes" else SYMBOL_OF[kind]
+                symbol = next((row[n] for n in names if row.get(n) in found), None)
+                if symbol is None:  # the new company of a spin-off, for example
+                    continue
+                try:
+                    if kind == "name_changes":
+                        day = date.fromisoformat(row["process_date"])
+                        old, cusip = row["old_symbol"], row["old_cusip"]
+                        if old and cusip and old != symbol:
+                            renames.add((symbol, old, cusip, day))
+                        continue
+                    found[symbol] += _events(kind, row)
+                    known.add((symbol, kind, row["ex_date"]))
+                except KeyError, TypeError, ValueError, ZeroDivisionError:
+                    unreadable.add(symbol)
+            olds = sorted({old for _, old, _, _ in renames})
+            for kind, row in self.actions(TYPES, symbols=olds) if olds else ():
+                changes = [
+                    (symbol, changed)
+                    for symbol, old, cusip, changed in renames
+                    if cusip in cusips_of(row) and old in map(row.get, SYMBOL_OF[kind])
+                ]
+                for symbol in {symbol for symbol, _ in changes}:
+                    try:
+                        day = date.fromisoformat(row["ex_date"])
+                        before = any(one == symbol and day < changed for one, changed in changes)
+                        if before and (symbol, kind, row["ex_date"]) not in known:
                             found[symbol] += _events(kind, row)
-                        except KeyError, TypeError, ValueError, ZeroDivisionError:
-                            unreadable.add(symbol)
+                            self.from_old_symbols += 1
+                    except KeyError, TypeError, ValueError, ZeroDivisionError:
+                        unreadable.add(symbol)
         result: dict[str, list[Event] | None] = {}
         for symbol, events in found.items():
             try:
@@ -163,6 +187,26 @@ class Alpaca:
             except ValueError:
                 result[symbol] = None
         return result
+
+    def actions(
+        self, types: Sequence[str], *, symbols: Sequence[str] = (), cusips: Sequence[str] = ()
+    ) -> list[tuple[str, Json]]:
+        """The items since 2016 as the source writes them, each with the name of its part."""
+        if bool(symbols) == bool(cusips):
+            raise ValueError("ask for symbols or for CUSIPs")
+        params = {
+            "symbols" if symbols else "cusips": ",".join(symbols or cusips),
+            "types": ",".join(types),
+            "start": str(FIRST_DAY),
+            "end": str(self.clock().date() + AHEAD),
+            "limit": 1000,
+        }
+        found = []
+        for page in self._pages(ACTIONS, params):
+            with _expected():
+                for kind, rows in (page.get("corporate_actions") or {}).items():
+                    found += [(kind, dict(row)) for row in rows]
+        return found
 
     # --- Requests
 
@@ -225,6 +269,11 @@ SYMBOL_OF = {
     "spin_offs": ("source_symbol",),
     "stock_dividends": ("symbol",),
 }
+
+
+def cusips_of(row: Json) -> set[str]:
+    """The CUSIPs of the company that an item is about, as they were on its day."""
+    return {str(row[name]) for name in ("cusip", "old_cusip", "source_cusip") if row.get(name)}
 
 
 def _events(kind: str, row: Json) -> list[Event]:

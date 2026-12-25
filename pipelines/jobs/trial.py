@@ -97,20 +97,32 @@ def _check(
     return all(checks.values())
 
 
+def state(url: str) -> bool | None:
+    """None if there is no such database, and False if it was not made here."""
+    with _server(url) as server:
+        return _state(server, _place(url))
+
+
+def _state(server: Connection, place: URL) -> bool | None:
+    found = server.execute(
+        text(
+            "SELECT shobj_description(oid, 'pg_database') AS mark FROM pg_database "
+            "WHERE datname = :name"
+        ),
+        {"name": place.database},
+    ).one_or_none()
+    return None if found is None else found.mark == MARK
+
+
 def drop(url: str) -> bool:
     """False if there is none."""
-    name = _place(url).database
+    place = _place(url)
+    name = place.database
     with _server(url) as server:
-        found = server.execute(
-            text(
-                "SELECT shobj_description(oid, 'pg_database') AS mark FROM pg_database "
-                "WHERE datname = :name"
-            ),
-            {"name": name},
-        ).one_or_none()
+        found = _state(server, place)
         if found is None:
             return False
-        if found.mark != MARK:
+        if not found:
             raise JobError("a database with the name of the trial exists and is not from a trial")
         server.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
         return True
