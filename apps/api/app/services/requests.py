@@ -23,13 +23,28 @@ from quanttouchstone.backtest import (
     BacktestError,
     Costs,
 )
-from quanttouchstone.backtest.configs import MAX_GRID, RATE_SERIES, Config, Grid, parameter_grid
+from quanttouchstone.backtest.configs import (
+    MAX_GRID,
+    RATE_SERIES,
+    Config,
+    Grid,
+    neighbours,
+    parameter_grid,
+)
 from quanttouchstone.backtest.strategies import STRATEGIES, ParameterError
-from quanttouchstone.backtest.trials import Plan, plan_trials
+from quanttouchstone.backtest.trials import Plan, TrialLedger, plan_trials
 from quanttouchstone.backtest.validation import WARM_UP_DAYS, Market, window_hash
 
 from app.db import research
-from app.db.jobs import HiddenFamilyError, NoFamilyError, QueueFullError, Writer
+from app.db.jobs import (
+    AUDIT,
+    BACKTEST,
+    SENSITIVITY,
+    HiddenFamilyError,
+    NoFamilyError,
+    QueueFullError,
+    Writer,
+)
 from app.db.market import read_market
 from app.db.read import Reader, Row
 from app.errors import (
@@ -45,6 +60,7 @@ from app.errors import (
 from app.schemas import Envelope, Meta, Model, WarningItem
 from app.services import families
 from app.services.answers import freshness, meta, sources_of
+from app.services.inputs import used_sources, without_data
 from app.startup import HIGHEST_RATE, LOWEST_RATE, is_hosted, thai_rate
 
 DEFAULT_DAYS = 1260
@@ -142,26 +158,14 @@ class Resolved:
     """None: there is none for THB, and nobody may guess it."""
     rate_source: RateSource | None
     seed: int
+    configs: tuple[Config, ...]
+    """`params` first. None without a rate."""
+    plan: Plan
+    counted_runs: tuple[UUID, ...]
+    """Their neighbours are `plan.from_sensitivity`."""
     warnings: tuple[WarningItem, ...]
     sources: tuple[str, ...]
     """Of the prices and the rates that are used."""
-
-    @property
-    def configs(self) -> tuple[Config, ...]:
-        """`params` first."""
-        if self.rate is None:
-            raise ApiError(RF_REQUIRED, {"currency": self.market.currency})
-        base = Config(
-            strategy=self.strategy,
-            params=self.params,
-            instrument_ids=(self.market.instrument_id,),
-            start=self.start,
-            end=self.end,
-            costs=self.costs,
-            rf=self.rate,
-            seed=self.seed,
-        )
-        return with_grid(base, self.grid)
 
 
 def with_grid(base: Config, grid: Grid) -> tuple[Config, ...]:
@@ -196,20 +200,39 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
     warnings = [*adjusted]
     if before and asked.start and before != (start, end):
         args = {"start": start, "end": end, "last_start": before[0], "last_end": before[1]}
-        warnings.append(_warning("WINDOW_MISMATCH", **args))
+        warnings.append(warning("WINDOW_MISMATCH", **args))
     if grid.dropped:
-        warnings.append(_warning("CONFIGS_DROPPED", configs=grid.dropped))
-    other = research.tried_elsewhere(reader, family.id, asked.strategy, [asked.instrument_id])
-    if other.trials:
-        warnings.append(
-            _warning("TRIED_IN_OTHER_FAMILY", trials=other.trials, families=other.families)
+        warnings.append(warning("CONFIGS_DROPPED", configs=grid.dropped))
+    warnings += about_the_family(reader, family, asked.strategy, [asked.instrument_id])
+
+    costs = _costs(asked, instrument)
+    configs: tuple[Config, ...] = ()
+    if rate is not None:
+        base = Config(
+            strategy=asked.strategy,
+            params=grid.params[0],
+            instrument_ids=(market.instrument_id,),
+            start=start,
+            end=end,
+            costs=costs,
+            rf=rate,
+            seed=asked.seed,
         )
-    if waiting := research.pending(reader, family.id):
-        warnings.append(_warning("JOBS_PENDING", jobs=waiting))
+        configs = with_grid(base, grid)
+        try:
+            window_hash(base, market)  # also looks if each day has a rate
+        except BacktestError as error:
+            raise ApiError(error.code, {"series": RATE_SERIES}) from None
+    ledger = research.ledger(reader, family)
+    plan = plan_trials(ledger, configs)
+    if missing := without_data(plan.from_sensitivity, {market.instrument_id: market}):
+        raise ApiError(INSUFFICIENT_DATA, {"symbols": missing})
+    if plan.from_sensitivity:
+        warnings.append(warning("SENSITIVITY_COUNTED", trials=len(plan.from_sensitivity)))
     first = days[max(0, bisect_left(days, start) - WARM_UP_DAYS)]
     warnings += dividend_gaps(reader, instrument, first, end)
 
-    resolved = Resolved(
+    return Resolved(
         family=family,
         instrument=instrument,
         market=market,
@@ -218,22 +241,73 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
         grid=grid,
         start=start,
         end=end,
-        costs=_costs(asked, instrument),
+        costs=costs,
         rate=rate,
         rate_source=rate_source,
         seed=asked.seed,
+        configs=configs,
+        plan=plan,
+        counted_runs=_counted_runs(reader, family, ledger, plan),
         warnings=tuple(warnings),
         sources=used_sources(reader, instrument["id"], first, end, with_series=rate == RATE_SERIES),
     )
-    if rate is not None:
-        try:
-            window_hash(resolved.configs[0], market)  # also looks if each day has a rate
-        except BacktestError as error:
-            raise ApiError(error.code, {"series": RATE_SERIES}) from None
-    return resolved
 
 
-def _warning(code: str, **args: Any) -> WarningItem:
+def _counted_runs(
+    reader: Reader, family: research.Family, ledger: TrialLedger, plan: Plan
+) -> tuple[UUID, ...]:
+    """The runs whose neighbours are `plan.from_sensitivity`.
+
+    The job keeps these, so it counts what the preview says, also if another audit ends or the same
+    config is run while it waits.
+    """
+    left = {config.config_hash for config in plan.from_sensitivity}
+    if not left:
+        return ()
+    counted = left | {config.config_hash for config in (*ledger.configs(), *plan.requested)}
+    found = []
+    for run in research.examined(reader, family.id):
+        around = {config.config_hash for config in neighbours(run.whole_config).configs}
+        if around & left and around <= counted:  # else the request switches to none of them
+            found.append(run.id)
+            left -= around
+    return tuple(found)
+
+
+def about_the_family(
+    reader: Reader, family: research.Family, strategy: str, instrument_ids: Sequence[int]
+) -> list[WarningItem]:
+    """What N does not have: trials of other families, and jobs that can still change it."""
+    found = tried_elsewhere(reader, family, strategy, instrument_ids)
+    return found + jobs_pending(reader, family, (BACKTEST, SENSITIVITY, AUDIT))
+
+
+def jobs_pending(
+    reader: Reader, family: research.Family, kinds: Sequence[str]
+) -> list[WarningItem]:
+    waiting = research.pending(reader, family.id, kinds)
+    return [warning("JOBS_PENDING", jobs=waiting)] if waiting else []
+
+
+def tried_elsewhere(
+    reader: Reader, family: research.Family, strategy: str, instrument_ids: Sequence[int]
+) -> list[WarningItem]:
+    """The user decides what to add to `external_trials`: it never goes down, and nobody knows
+    whether it has some of these already. So there is no proposed total."""
+    other = research.tried_elsewhere(reader, family.id, strategy, instrument_ids)
+    if not other.trials:
+        return []
+    return [
+        warning(
+            "TRIED_IN_OTHER_FAMILY",
+            trials=other.trials,
+            families=other.families,
+            external_trials=family.external_trials,
+        )
+    ]
+
+
+def warning(code: str, **args: Any) -> WarningItem:
     ready = {
         name: value.isoformat() if isinstance(value, date) else value
         for name, value in args.items()
@@ -271,7 +345,7 @@ def _days(
     if window == wanted:
         return window, []
     args = {"asked_start": wanted[0], "asked_end": wanted[1], "start": window[0], "end": window[1]}
-    return window, [_warning("WINDOW_ADJUSTED", **args)]
+    return window, [warning("WINDOW_ADJUSTED", **args)]
 
 
 def _grid(asked: BacktestRequest, limits: Limits) -> Grid:
@@ -338,25 +412,7 @@ GAPS = """
 
 def dividend_gaps(reader: Reader, instrument: Row, first: date, last: date) -> list[WarningItem]:
     rows = reader.all(GAPS, id=instrument["id"], first=first, last=last)
-    return [_warning("DIVIDEND_GAP", symbol=instrument["symbol"], **row) for row in rows]
-
-
-def used_sources(
-    reader: Reader, instrument_id: int, first: date, last: date, *, with_series: bool
-) -> tuple[str, ...]:
-    prices = reader.all(
-        "SELECT DISTINCT source FROM prices_daily "
-        "WHERE instrument_id = :id AND date >= :first AND date <= :last",
-        id=instrument_id,
-        first=first,
-        last=last,
-    )
-    rates = (
-        reader.all("SELECT DISTINCT source FROM rates_daily WHERE series = :id", id=RATE_SERIES)
-        if with_series
-        else []
-    )
-    return tuple(sorted({row["source"] for row in (*prices, *rates)}))
+    return [warning("DIVIDEND_GAP", symbol=instrument["symbol"], **row) for row in rows]
 
 
 def _meta(reader: Reader, resolved: Resolved, now: datetime) -> Meta:
@@ -399,9 +455,7 @@ class Preview(Model):
 def preview(reader: Reader, asked: BacktestRequest, now: datetime) -> Envelope[Preview]:
     """Writes nothing."""
     found = resolve(reader, asked)
-    ledger = research.ledger(reader, found.family)
-    plan: Plan = plan_trials(ledger, found.configs if found.rate is not None else ())
-    known = found.rate is not None
+    plan, known = found.plan, found.rate is not None
     data = Preview(
         start=found.start,
         end=found.end,
@@ -436,6 +490,8 @@ def submit(
     reader: Reader, writer: Writer, asked: BacktestRequest, now: datetime
 ) -> Envelope[Queued]:
     found = resolve(reader, asked)
+    if found.rate is None:
+        raise ApiError(RF_REQUIRED, {"currency": found.market.currency})
     first = json.loads(found.configs[0].json)
     # Every default is written down, so the job does what the answer of now says.
     request = {
@@ -446,23 +502,40 @@ def submit(
         "grid": asked.grid,
         **{name: first[name] for name in ("start", "end", "costs", "rf")},
         "seed": found.seed,
-        "configs": len(found.grid.params),
-        # `qts purge` keeps the request, so the days of a gap, which are of the source, stay out.
-        # The run looks for them again.
-        "warnings": [
-            one.model_dump(mode="json") for one in found.warnings if one.code != "DIVIDEND_GAP"
-        ],
+        "counted_runs": [str(run_id) for run_id in found.counted_runs],
+        "seconds": (len(found.configs) + len(found.plan.from_sensitivity)) * SECONDS_PER_CONFIG,
     }
+    return enqueue(
+        writer,
+        found.family.id,
+        BACKTEST,
+        request,
+        found.sources,
+        _meta(reader, found, now),
+    )
+
+
+def enqueue(
+    writer: Writer,
+    family_id: UUID,
+    kind: str,
+    request: dict[str, Any],
+    sources: Sequence[str],
+    about: Meta,
+) -> Envelope[Queued]:
+    # `qts purge` keeps the request, so the days of a gap, which are of the source, stay out. The
+    # result looks for them again.
+    kept = [one.model_dump(mode="json") for one in about.warnings if one.code != "DIVIDEND_GAP"]
     try:
-        job_id, before = writer.add_backtest(found.family.id, request, found.sources)
+        job_id, before = writer.add_job(family_id, kind, {**request, "warnings": kept}, sources)
     except NoFamilyError:
         raise ApiError(NOT_FOUND) from None
     except HiddenFamilyError:
         raise ApiError(CONFLICT, {"reason": "family_is_hidden"}) from None
     except QueueFullError:
         raise ApiError(QUEUE_FULL) from None
-    seconds = math.ceil((before + len(found.grid.params)) * SECONDS_PER_CONFIG)
+    seconds = math.ceil(round(before + request["seconds"], 6))
     return Envelope(
         data=Queued(job_id=job_id, status="queued", estimated_seconds=max(1, seconds)),
-        meta=_meta(reader, found, now),
+        meta=about,
     )

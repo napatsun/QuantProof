@@ -134,9 +134,10 @@ def test_a_hidden_family(owner: TestClient, long_market: Engine) -> None:
         )
     # What was tried there is still known to the next family.
     again = ask(owner, "POST", "/backtests/preview", 200, request(family(owner), item(owner)))
-    assert {"code": "TRIED_IN_OTHER_FAMILY", "args": {"trials": 1, "families": 1}} in again["meta"][
-        "warnings"
-    ]
+    assert {
+        "code": "TRIED_IN_OTHER_FAMILY",
+        "args": {"trials": 1, "families": 1, "external_trials": 0},
+    } in again["meta"]["warnings"]
 
 
 # --- a run
@@ -515,7 +516,7 @@ def test_the_preview_is_what_happens(anyone: TestClient, long_market: Engine) ->
                 "configs_dropped": dropped,
                 "n_trials_now": before,
                 "trials_to_add": new,
-                "trials_from_sensitivity": 0,  # B2 of issue #24 brings the sensitivity
+                "trials_from_sensitivity": 0,  # none was looked at
                 "blocking": [],
             }.items()
         )
@@ -536,10 +537,20 @@ def test_the_same_was_tried_in_another_family(anyone: TestClient, long_market: E
     run(anyone, request(second, instrument))  # one of the nine
     other = request(third, instrument, strategy="ema_trend", params={"n": 50})
     assert codes(ask(anyone, "POST", "/backtests/preview", 200, other)) == []
-    answer = ask(anyone, "POST", "/backtests/preview", 200, request(third, instrument))
-    assert answer["meta"]["warnings"] == [
-        {"code": "TRIED_IN_OTHER_FAMILY", "args": {"trials": 9, "families": 2}}
-    ]
+    body = request(third, instrument)
+    args = {"trials": 9, "families": 2, "external_trials": 0}
+    warned = [{"code": "TRIED_IN_OTHER_FAMILY", "args": args}]
+    for path, status in (("/backtests/preview", 200), ("/backtests", 202)):
+        assert ask(anyone, "POST", path, status, body)["meta"]["warnings"] == warned
+    drain(anyone)
+    # What this family has now is in its own N, so it is not told again.
+    answer = ask(anyone, "POST", "/backtests/preview", 200, body)
+    args |= {"trials": 8, "families": 1}
+    assert answer["meta"]["warnings"] == warned
+    ask(anyone, "PUT", f"/families/{third}/external-trials", 200, {"external_trials": 8})
+    answer = ask(anyone, "POST", "/backtests/preview", 200, body)
+    args["external_trials"] = 8  # the user added them, and sees that
+    assert answer["meta"]["warnings"] == warned
 
 
 def test_a_job_that_waits_is_not_counted_yet(anyone: TestClient, long_market: Engine) -> None:

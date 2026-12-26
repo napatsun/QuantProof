@@ -466,6 +466,7 @@ def test_usual_queries_are_accepted() -> None:
 
 EMPTY_FOR_THE_DEMO = {
     *("data_gaps", "rates_daily", "strategy_families", "backtest_runs", "trials"),
+    "audit_reports",
     "jobs",  # of nobody here: they are tested in test_jobs.py
 }
 

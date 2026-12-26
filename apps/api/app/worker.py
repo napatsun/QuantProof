@@ -1,27 +1,25 @@
 """One thread that does the jobs, one after the other (spec 02, section 7).
 
 It sleeps until `wake`, and asks the database again by itself only while that cannot be reached.
-A job is looked at between two configs: after a cancel or the end of the API it stops there, and
-nothing of it is kept.
+A job looks again and again whether it must stop: a run between two configs, an audit each time that
+it reads its market. After a cancel or the end of the API it stops there, and nothing is kept.
 """
 
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from threading import Event, Thread
 from typing import Any
 from uuid import UUID
 
 from psycopg import OperationalError as ConnectionLost
 from quanttouchstone.backtest import BacktestError
-from quanttouchstone.backtest.trials import Trial
 from sqlalchemy import Engine
 from sqlalchemy.exc import ArgumentError, InterfaceError, OperationalError
 
 from app.db import queue
 from app.db.engine import get_engine
-from app.db.jobs import DemoWriter, OwnerWriter, Writer
+from app.db.jobs import DemoWriter, OwnerWriter, Result, Writer
 from app.db.queue import Job
 from app.db.read import Reader
 from app.errors import INTERNAL, NOT_FOUND
@@ -34,15 +32,8 @@ STOP_SECONDS = 5.0
 logger = logging.getLogger("app.worker")
 
 
-@dataclass(frozen=True)
-class Result:
-    run: Mapping[str, Any]
-    """The columns of `backtest_runs`."""
-    trials: tuple[Trial, ...]
-
-
 type Tick = Callable[[float], None]
-"""Called with the finished share before each config. Raises if the job must stop."""
+"""Called with the finished share, again and again. Raises if the job must stop."""
 type Task = Callable[[Reader, Mapping[str, Any], Tick], Result]
 
 
@@ -97,16 +88,18 @@ class Worker:
                 self._work.set()
 
     def drain(self) -> None:
-        """Do every job that waits."""
+        """Do every job that waits. Between two of them, `qts purge` can take its turn."""
         engine = self._engine()
         while not self._closing.is_set():
             with queue.only_worker(engine) as mine:
                 if mine:
                     queue.interrupt_running(engine)
-                    while not self._closing.is_set() and (job := queue.take_next(engine)):
-                        self._do(engine, job)
-                    return
-            self._closing.wait(REPORT_SECONDS)
+                    job = queue.take_next(engine)
+                    if job is None:
+                        return
+                    self._do(engine, job)
+            if not mine:
+                self._closing.wait(REPORT_SECONDS)
 
     def _do(self, engine: Engine, job: Job) -> None:
         started = reported = time.monotonic()
@@ -145,7 +138,7 @@ class Worker:
         writer: Writer = (
             DemoWriter(engine, job.session_id or "") if is_demo else OwnerWriter(engine)
         )
-        return writer.save(job.id, result.run, result.trials)
+        return writer.save(job.id, result)
 
 
 def _code(error: Exception) -> str:

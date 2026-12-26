@@ -18,6 +18,10 @@ class NoQuery(Model):
     """For a route without parameters: anything that is sent is an error."""
 
 
+class NoBody(Model):
+    """For a POST without fields: anything that is sent is an error."""
+
+
 class WarningItem(Model):
     code: str
     args: dict[str, Any] = {}

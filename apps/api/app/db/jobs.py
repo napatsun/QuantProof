@@ -1,12 +1,14 @@
 """Everything that the API writes (spec 04, section 5; 05, section 3).
 
 `DemoWriter` has no command for any table but `jobs`, and only for the rows of its own session.
-`OwnerWriter` writes the families, runs and trials of the owner. Reading is the work of `Reader`.
+`OwnerWriter` writes the families, runs, trials and audits of the owner.
+Reading is the work of `Reader`.
 """
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 from uuid import UUID, uuid4
 
 from quanttouchstone.backtest.trials import Trial
@@ -16,6 +18,9 @@ from app.db.trials import DatabaseLedger, trial_row
 from app.db.write import insert, update
 
 BACKTEST, FAMILY = "backtest", "family"
+AUDIT = "audit"
+WALK_FORWARD: Final = "walk_forward"
+SENSITIVITY: Final = "sensitivity"
 MAX_QUEUED = 5
 """Jobs that wait, of all callers together. The one that runs is not counted."""
 DEMO_HOURS = timedelta(hours=24)
@@ -38,6 +43,35 @@ class BelowCurrentError(ValueError):
     """The number of trials made elsewhere never goes down."""
 
 
+@dataclass(frozen=True)
+class RunResult:
+    run: Mapping[str, Any]
+    """The columns of `backtest_runs`."""
+    trials: tuple[Trial, ...]
+
+
+@dataclass(frozen=True)
+class AuditResult:
+    family_id: UUID
+    report: Mapping[str, Any]
+    """The columns of `audit_reports`."""
+    trials: tuple[Trial, ...]
+    """New rows for configs that the family has: the data or the code changed. N stays the same."""
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """A walk-forward or a sensitivity. It has no table, so it stays in its job for everybody."""
+
+    content: Mapping[str, Any]
+    sources: tuple[str, ...]
+    """`qts purge` goes by them."""
+
+
+type Result = RunResult | AuditResult | CheckResult
+
+
 class Writer(Protocol):
     """What both callers can do. Each command is one transaction."""
 
@@ -45,15 +79,18 @@ class Writer(Protocol):
 
     def set_external_trials(self, family_id: UUID, total: int) -> None: ...
 
-    def add_backtest(
-        self, family_id: UUID, request: Mapping[str, Any], sources: Iterable[str]
-    ) -> tuple[UUID, int]:
-        """The id of the job, and how many configs are before it."""
+    def add_job(
+        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+    ) -> tuple[UUID, float]:
+        """The id of the job, and about how many seconds of work are before it.
+
+        `request` has its own `seconds`.
+        """
 
     def cancel(self, job_id: UUID) -> bool:
         """False if there is no such job of the caller that is waiting or running."""
 
-    def save(self, job_id: UUID, run: Mapping[str, Any], trials: Iterable[Trial]) -> bool:
+    def save(self, job_id: UUID, result: Result) -> bool:
         """The result and the end of a job together. False if it was cancelled: nothing is kept."""
 
 
@@ -83,27 +120,37 @@ class DemoWriter:
                 raise BelowCurrentError
             self._update(connection, family_id, {"request": {**request, "external_trials": total}})
 
-    def add_backtest(
-        self, family_id: UUID, request: Mapping[str, Any], sources: Iterable[str]
-    ) -> tuple[UUID, int]:
+    def add_job(
+        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+    ) -> tuple[UUID, float]:
         job_id = uuid4()
         with self._engine.begin() as connection:
             # Everything of a family ends together with it.
             _, expires_at = self._family(connection, family_id)
-            row = self._row(job_id, BACKTEST, request, expires_at)
+            row = self._row(job_id, kind, request, expires_at)
             return job_id, _enqueue(connection, {**row, "sources": sorted(sources)})
 
     def cancel(self, job_id: UUID) -> bool:
         with self._engine.begin() as connection:
             return _cancel(connection, job_id, "demo", self._session)
 
-    def save(self, job_id: UUID, run: Mapping[str, Any], trials: Iterable[Trial]) -> bool:
-        result = {
-            "run": {**run, "family_id": str(run["family_id"])},
-            "trials": [trial_row(trial) for trial in trials],
-        }
+    def save(self, job_id: UUID, result: Result) -> bool:
+        values: dict[str, Any]
+        if isinstance(result, CheckResult):
+            values = {"result": result.content, "sources": list(result.sources)}
+        else:
+            trials = [trial_row(trial) for trial in result.trials]
+            if isinstance(result, RunResult):
+                run = {**result.run, "family_id": str(result.run["family_id"])}
+                values = {"result": {"run": run, "trials": trials}}
+            else:
+                report = {**result.report, "run_id": str(result.report["run_id"])}
+                values = {
+                    "result": {"report": report, "trials": trials},
+                    "sources": list(result.sources),
+                }
         with self._engine.begin() as connection:
-            return _succeed(connection, job_id, {"result": result})
+            return _succeed(connection, job_id, values)
 
     def _row(
         self, job_id: UUID, kind: str, request: Mapping[str, Any], expires_at: datetime
@@ -172,13 +219,13 @@ class OwnerWriter:
             values = {"is_hidden": True}
             update(connection, "strategy_families", values, "id = %(id)s", id=family_id)
 
-    def add_backtest(
-        self, family_id: UUID, request: Mapping[str, Any], sources: Iterable[str]
-    ) -> tuple[UUID, int]:
+    def add_job(
+        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+    ) -> tuple[UUID, float]:
         job_id = uuid4()
         row = {
             "id": job_id,
-            "kind": BACKTEST,
+            "kind": kind,
             "scope": "owner",
             "status": "queued",
             "request": dict(request),
@@ -194,13 +241,23 @@ class OwnerWriter:
         with self._engine.begin() as connection:
             return _cancel(connection, job_id, "owner", None)
 
-    def save(self, job_id: UUID, run: Mapping[str, Any], trials: Iterable[Trial]) -> bool:
-        """The run has the id of the job, so it is found also after `qts purge`."""
+    def save(self, job_id: UUID, result: Result) -> bool:
+        """A run and a report have the id of the job, so `jobs.result` stays empty for them."""
         with self._engine.begin() as connection:
-            if not _succeed(connection, job_id, {}):
-                return False
-            insert(connection, "backtest_runs", [{**run, "id": job_id}])
-            DatabaseLedger(connection, run["family_id"], job_id).add(trials)
+            if isinstance(result, CheckResult):
+                values = {"result": result.content, "sources": list(result.sources)}
+                return _succeed(connection, job_id, values)
+            if isinstance(result, RunResult):
+                if not _succeed(connection, job_id, {}):
+                    return False
+                insert(connection, "backtest_runs", [{**result.run, "id": job_id}])
+                family_id, run_id = result.run["family_id"], job_id
+            else:
+                if not _succeed(connection, job_id, {"sources": list(result.sources)}):
+                    return False
+                insert(connection, "audit_reports", [{**result.report, "id": job_id}])
+                family_id, run_id = result.family_id, result.report["run_id"]
+            DatabaseLedger(connection, family_id, run_id).add(result.trials)
             return True
 
     def _family(self, connection: Connection, family_id: UUID) -> tuple[int, bool]:
@@ -220,13 +277,13 @@ def _now(connection: Connection) -> datetime:
     return now
 
 
-def _enqueue(connection: Connection, row: Mapping[str, Any]) -> int:
-    """Add a job that waits, and return how many configs are before it."""
+def _enqueue(connection: Connection, row: Mapping[str, Any]) -> float:
+    """Add a job that waits, and return about how many seconds of work are before it."""
     connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": QUEUE_LOCK})
     before = connection.execute(
         text(
             "SELECT count(*) FILTER (WHERE status = 'queued') AS queued, "
-            "coalesce(sum(CAST(request->>'configs' AS integer)), 0) AS configs FROM jobs "
+            "coalesce(sum(CAST(request->>'seconds' AS double precision)), 0) AS seconds FROM jobs "
             "WHERE status IN ('queued', 'running') "
             "AND (expires_at IS NULL OR expires_at > clock_timestamp())"
         )
@@ -236,7 +293,7 @@ def _enqueue(connection: Connection, row: Mapping[str, Any]) -> int:
     # Not the start of the transaction: that can be before the one of the job ahead.
     now = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     insert(connection, "jobs", [{**row, "created_at": now}])
-    return int(before.configs)
+    return float(before.seconds)
 
 
 def _cancel(connection: Connection, job_id: UUID, scope: str, session: str | None) -> bool:

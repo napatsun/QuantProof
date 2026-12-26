@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import Field
 from quanttouchstone.backtest import BacktestError
+from quanttouchstone.backtest.configs import Config
 from quanttouchstone.backtest.validation import window_hash
 
 from app.db import research
@@ -125,10 +126,13 @@ def _shared(run: Run, symbol: str) -> dict[str, Any]:
     }
 
 
-def _why(run: Run, values: Mapping[str, Any]) -> Notes:
+def why_empty(run: Run) -> str:
     """The two reasons for an empty metric: too short, or it would divide by zero."""
-    reason = TOO_FEW_DAYS if run.metrics["n_obs"] < MIN_RETURNS else NOT_DEFINED
-    return {name: Note(empty=reason) for name, value in values.items() if value is None}
+    return TOO_FEW_DAYS if run.metrics["n_obs"] < MIN_RETURNS else NOT_DEFINED
+
+
+def _why(run: Run, values: Mapping[str, Any]) -> Notes:
+    return {name: Note(empty=why_empty(run)) for name, value in values.items() if value is None}
 
 
 def list_runs(reader: Reader, asked: RunsQuery) -> Envelope[RunList]:
@@ -164,8 +168,8 @@ def show_run(reader: Reader, run_id: UUID) -> Envelope[RunDetail]:
     configs = [ConfigResult(**one) for one in run.metrics["configs"]]
     notes = _why(run, values)
     if missing := sum(one.sharpe is None for one in configs):
-        reason = _why(run, {"sharpe": None})["sharpe"].empty
-        notes["configs.sharpe"] = Note.model_validate({"empty": reason, "configs": missing})
+        content = {"empty": why_empty(run), "configs": missing}
+        notes["configs.sharpe"] = Note.model_validate(content)
     if run.equity is None:
         notes["equity"] = Note(empty=PURGED)
     data = RunDetail(
@@ -180,7 +184,10 @@ def show_run(reader: Reader, run_id: UUID) -> Envelope[RunDetail]:
         notes=notes,
     )
     first = date.fromisoformat(run.metrics["data_from"])
-    warnings = [*_data_warnings(reader, run), *dividend_gaps(reader, instrument, first, data.end)]
+    warnings = [
+        *data_warnings(reader, run.whole_config, run.data_hash),
+        *dividend_gaps(reader, instrument, first, data.end),
+    ]
     # A stored result is about its own days. It does not become late, but its data can change.
     return Envelope(
         data=data,
@@ -194,13 +201,13 @@ def show_run(reader: Reader, run_id: UUID) -> Envelope[RunDetail]:
     )
 
 
-def _data_warnings(reader: Reader, run: Run) -> list[WarningItem]:
+def data_warnings(reader: Reader, config: Config, data_hash: str) -> list[WarningItem]:
     """Whether a new run would use other data. Without prices or rates, nobody can tell."""
-    market = read_market(reader, run.instrument_ids[0])
+    market = read_market(reader, config.instrument_ids[0])
     if market.prices.empty:
         return [WarningItem(code="DATA_NOT_COMPARED")]
     try:
-        same = window_hash(run.whole_config, market) == run.data_hash
+        same = window_hash(config, market) == data_hash
     except BacktestError:  # no price or no rate on these days
         return [WarningItem(code="DATA_NOT_COMPARED")]
     return [] if same else [WarningItem(code="DATA_CHANGED")]

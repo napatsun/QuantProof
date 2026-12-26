@@ -148,6 +148,12 @@
       "EXTERNAL_TRIALS_WITHOUT_SHARPE": "{trials, number} variants tried elsewhere have no Sharpe ratio, so the variance in the DSR comes only from the variants tried here."
     }
   },
+  "runs": {
+    "warnings": {
+      "TRIED_IN_OTHER_FAMILY": "{families, number} other families have tried this strategy on this asset, with {trials, number} configs that this family does not count. If those results helped you to choose this one, add them to the trials outside the system yourself. That number is {external_trials, number} now. It is not changed for you, because nobody knows if it has them already, and it can never go down.",
+      "TRIALS_ADDED_SINCE": "This audit was made when the family had {n_trials, number} trials. It has {n_trials_now, number} now. More trials make it harder to pass, so run a new audit to use the number of today."
+    }
+  },
   "tradecheck": {
     "verdicts": {
       "INCONCLUSIVE": "Not enough data yet",
