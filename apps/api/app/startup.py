@@ -24,3 +24,6 @@ def check_environment(env: Mapping[str, str]) -> None:
             raise StartupError(f"{name} is empty")
         if len(value.encode()) < MIN_SECRET_BYTES:
             raise StartupError(f"{name} is shorter than {MIN_SECRET_BYTES} bytes")
+
+    if "*" in env.get("WEB_ORIGIN", ""):
+        raise StartupError("WEB_ORIGIN must be one address, not a pattern")
