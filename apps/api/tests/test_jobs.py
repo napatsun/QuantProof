@@ -37,6 +37,8 @@ from apps.api.tests.lab import (
     number,
     request,
 )
+from pipelines.cli import main
+from pipelines.jobs import cli, purge
 
 BIG = {"fast": list(range(5, 45)), "slow": list(range(50, 100))}  # 2,000 sets, for many seconds
 ROOT = Path(__file__).parents[3]
@@ -263,6 +265,125 @@ def test_the_progress_and_the_end_of_the_time(
         )
 
 
+def purge_in_thread(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Thread, list[int]]:
+    """`qts purge` on the database of the API, with an empty folder for its files."""
+    monkeypatch.setattr(cli, "ROOT", root)
+    codes: list[int] = []
+    command = ["purge", "--source", "alpaca", "--yes"]
+    thread = Thread(target=lambda: codes.append(main(command)), daemon=True)
+    thread.start()
+    return thread, codes
+
+
+def test_a_purge_and_a_run_that_has_read_the_prices(
+    owner: TestClient,
+    long_market: Engine,
+    paused: tuple[Event, Event, list[int]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The run must not store its daily values after the purge has deleted all of them."""
+    inside, go_on, _ = paused
+    monkeypatch.setattr(purge, "WAIT", "1s")  # the run also keeps VACUUM from its tables
+    body = request(family(owner), number(owner, "ZQLONG"), grid={"fast": [10, 20, 30, 40]})
+    ask(owner, "POST", "/backtests", 202, body)
+    worker = in_thread(owner)
+    assert inside.wait(20)
+    purging, codes = purge_in_thread(monkeypatch, tmp_path)
+    purging.join(4)  # without a lock, it is finished here
+    go_on.set()
+    worker.join(20)
+    purging.join(20)
+    assert not worker.is_alive() and not purging.is_alive()
+    with long_market.connect() as connection:
+        left = connection.execute(
+            text("SELECT count(*) FROM backtest_runs WHERE equity IS NOT NULL")
+        ).scalar_one()
+    assert (left, codes) == (0, [0])
+
+
+def test_a_purge_does_not_wait_for_the_whole_queue(
+    owner: TestClient,
+    long_market: Engine,
+    paused: tuple[Event, Event, list[int]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """It takes its turn after the job that runs. What waited finds no prices, and says so."""
+    inside, go_on, _ = paused
+    one = family(owner)
+    body = request(one, number(owner, "ZQLONG"))
+    first = ask(owner, "POST", "/backtests", 202, body | {"grid": {"fast": [10, 20, 30]}})
+    others = [ask(owner, "POST", "/backtests", 202, body) for _ in range(3)]
+    worker = in_thread(owner)
+    assert inside.wait(20)
+    purging, codes = purge_in_thread(monkeypatch, tmp_path)
+    for _ in range(200):  # until it waits for the lock
+        with long_market.connect() as connection:
+            query = text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            )
+            if connection.execute(query).scalar_one():
+                break
+        time.sleep(0.05)
+    go_on.set()
+    worker.join(30)
+    purging.join(30)
+    assert codes == [0] and not worker.is_alive()
+    assert statuses(long_market) == ["succeeded", *["failed"] * 3]
+    for sent in others:
+        job = ask(owner, "GET", f"/jobs/{sent['data']['job_id']}")["data"]
+        assert (job["error_code"], job["resource_id"]) == ("INSUFFICIENT_DATA", None)
+    assert n_trials(owner, one) == 3  # only those of the job before the purge
+    data = ask(owner, "GET", f"/backtests/{first['data']['job_id']}")["data"]
+    assert data["notes"]["equity"]["empty"] == "PURGED"
+
+
+def test_a_purge_that_waited_too_long_deletes_nothing(
+    owner: TestClient,
+    long_market: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(purge, "JOB_SECONDS", 1)
+    with queue.only_worker(long_market) as mine:
+        assert mine
+        purging, codes = purge_in_thread(monkeypatch, tmp_path)
+        purging.join(20)
+    assert codes == [1]
+    assert "nothing was deleted, because a job of the API still runs" in capsys.readouterr().err
+    with long_market.connect() as connection:
+        query = text("SELECT count(*) FROM prices_daily WHERE source = 'alpaca'")
+        assert connection.execute(query).scalar_one() > 0
+    purging, codes = purge_in_thread(monkeypatch, tmp_path)  # and nobody holds the lock any more
+    purging.join(20)
+    assert codes == [0]
+
+
+def test_a_worker_that_lost_its_lock_stores_nothing(
+    owner: TestClient, long_market: Engine, paused: tuple[Event, Event, list[int]]
+) -> None:
+    """Its connection ended, for example with a new start of Postgres. The purge does not wait."""
+    inside, go_on, _ = paused
+    body = request(family(owner), number(owner, "ZQLONG"), grid={"fast": [10, 20, 30]})
+    ask(owner, "POST", "/backtests", 202, body)
+    worker = Thread(target=pytest.raises, args=(OperationalError, drain, owner), daemon=True)
+    worker.start()
+    assert inside.wait(20)
+    change(
+        long_market,
+        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted",
+    )
+    with queue.no_worker(long_market, 10) as free:
+        assert free
+        go_on.set()
+        worker.join(20)
+        assert statuses(long_market) == ["interrupted"]
+    with long_market.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM backtest_runs")).scalar_one() == 0
+
+
 def test_only_one_worker_for_a_database(visitor: TestClient, mixed_database: Engine) -> None:
     ask(visitor, "POST", "/backtests", 202, request(family(visitor), number(visitor, "DM01")))
     with queue.only_worker(mixed_database) as mine:
@@ -303,7 +424,7 @@ def test_the_database_comes_back(
     assert "secret" not in "".join(lines)
 
 
-def test_ctrl_c_in_the_middle_of_a_grid(mixed_database: Engine) -> None:
+def test_ctrl_c_in_the_middle_of_a_grid_and_of_an_audit(mixed_database: Engine) -> None:
     """The real server: it ends at once, and the next start does what waited."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -361,6 +482,20 @@ def test_ctrl_c_in_the_middle_of_a_grid(mixed_database: Engine) -> None:
             wait(small["data"]["job_id"], "succeeded")
             families = client.get(f"{V1}/families").json()["data"]["items"]
             assert families[0]["n_trials"] == 1  # nothing of the one that was cut off
+
+            # An audit of 400 configs takes some seconds.
+            grid = {"fast": BIG["fast"][:10], "slow": BIG["slow"][:40]}
+            large = client.post(f"{V1}/backtests", json={**body, "grid": grid}).json()
+            wait(large["data"]["job_id"], "succeeded")
+            sent = client.post(f"{V1}/backtests/{large['data']['job_id']}/audit").json()
+            wait(sent["data"]["job_id"], "running")
+            started = time.monotonic()
+            server.send_signal(signal.SIGINT)
+            server.wait(10)
+            assert time.monotonic() - started < 4
+            with mixed_database.connect() as connection:
+                query = text("SELECT status, result FROM jobs WHERE kind = 'audit'")
+                assert tuple(connection.execute(query).one()) == ("interrupted", None)
         finally:
             server.kill()
             server.wait()

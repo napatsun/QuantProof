@@ -70,6 +70,9 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 | `/families` | ไม่มี | `next_cursor`, `expires_at` |
 | `/backtests` | ทุกช่องใน `metrics` | `next_cursor` |
 | `/backtests/{id}` | ทุกช่องใน `metrics`, `equity` และ `configs.sharpe` บอกครั้งเดียว พร้อม `configs` คือจำนวนชุดที่ว่าง | `purged_at` |
+| `/backtests/{id}/walk-forward`, `/backtests/{id}/sensitivity` | `result`, ค่าสรุปทุกช่อง และคอลัมน์ของรายการข้างใน บอกครั้งเดียวต่อคอลัมน์ พร้อมจำนวนที่ว่าง เช่น `folds.test_sharpe` | ไม่มี |
+| `/audits` | ไม่มี | `next_cursor` |
+| `/audits/{id}` | ไม่มี เหตุผลอยู่ใน `reason_key` ของด่าน | `value`, `threshold` และค่าใน `reason_args` ของด่าน |
 | `/backtests/preview` | ไม่มี เหตุผลอยู่ใน `blocking` | `rf`, `rf_source`, `trials_to_add`, `trials_from_sensitivity` |
 | `/jobs/{id}` | ไม่มี | `resource_id`, `error_code`, `finished_at`, `expires_at` |
 | `meta` | ไม่มี | `as_of`, `freshness` |
@@ -91,18 +94,23 @@ endpoint ใหม่ที่มีตัวเลขของตลาดห�
 | `TOO_FEW_DAYS` | ผลตอบแทนไม่ถึง 60 วัน (06 ข้อ 3) |
 | `NOT_DEFINED` | คำนวณไม่ได้เพราะตัวหารเป็นศูนย์ เช่น Sharpe ของกลยุทธ์ที่ไม่เคยซื้อ |
 | `PURGED` | ลบแล้วด้วย `qts purge` (04 ข้อ 7) |
+| `NO_FOLDS` | ช่วงสั้นกว่า 630 วัน จึงแบ่ง walk-forward ไม่ได้ |
+| `NO_NEIGHBOURS` | กลยุทธ์ไม่มีพารามิเตอร์ หรือเพื่อนบ้านทุกชุดอยู่นอกขอบเขต |
 
-**คำเตือนของ backtest** (`meta.warnings`)
+**คำเตือนของ backtest, walk-forward, sensitivity และ audit** (`meta.warnings`)
 
 | `code` | `args` | ความหมาย |
 |---|---|---|
 | `WINDOW_ADJUSTED` | `asked_start`, `asked_end`, `start`, `end` | ปรับช่วงที่ขอเป็นวันซื้อขายจริง |
 | `WINDOW_MISMATCH` | `start`, `end`, `last_start`, `last_end` | ช่วงไม่ตรงกับ run ล่าสุด (ข้อ 4.2) |
 | `CONFIGS_DROPPED` | `configs` | จำนวนชุดที่ตัดเพราะผิดเงื่อนไขร่วม |
-| `TRIED_IN_OTHER_FAMILY` | `trials`, `families` | family อื่นเคยลองกลยุทธ์และสินทรัพย์นี้ รวม family ที่ซ่อน `N` ไม่ได้นับส่วนนี้ |
-| `JOBS_PENDING` | `jobs` | family มีงานที่ยังไม่เสร็จ จึงยังไม่อยู่ใน `n_trials_now` |
-| `SENSITIVITY_COUNTED` | ตามข้อ 4.2 | เริ่มใช้พร้อม sensitivity (#24 ส่วน 24B2) |
+| `TRIED_IN_OTHER_FAMILY` | `trials`, `families`, `external_trials` | family อื่นเคยลองกลยุทธ์และสินทรัพย์นี้ รวม family ที่ซ่อน ไม่นับชุดที่ family นี้มีอยู่แล้ว `N` ไม่ได้นับส่วนนี้ มีใน preview, ตอนรัน และ audit |
+| `JOBS_PENDING` | `jobs` | family มีงานที่ยังไม่เสร็จ backtest และ preview นับ backtest, sensitivity และ audit ส่วน audit และ walk-forward นับเฉพาะ backtest |
+| `SENSITIVITY_COUNTED` | `trials` | จำนวนเพื่อนบ้านที่นับเพิ่ม เพราะเห็นผลแล้วจึงเปลี่ยนมาใช้ (04 ข้อ 5) |
+| `TRIALS_ADDED_SINCE` | `n_trials`, `n_trials_now` | เปิดรายงาน audit ที่ family มี trial เพิ่มหลังตรวจ คำตัดสินเดิมไม่เปลี่ยน |
 | `DATA_CHANGED`, `DATA_NOT_COMPARED` | ว่าง | 04 ข้อ 5 |
+
+`TRIED_IN_OTHER_FAMILY` ชวนให้ผู้ใช้เพิ่ม `external_trials` เอง **ห้ามเสนอยอดรวม** เพราะยอดนี้ลดไม่ได้ และระบบไม่รู้ว่ายอดเดิมรวมชุดเหล่านั้นแล้วหรือยัง ข้อความของคำเตือนนี้และ `TRIALS_ADDED_SINCE` อยู่ที่ `runs.warnings.{code}` ใน `messages/{th,en}.json`
 
 | HTTP | code |
 |---|---|
@@ -165,10 +173,12 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 | POST | `/backtests/preview` | D O | ตอบทันที ไม่เขียนข้อมูลและไม่สร้างงาน (ข้อ 5) |
 | GET | `/backtests/{id}` | D O | ค่าสรุป, Sharpe ของทุกชุด และ `equity` ของกลยุทธ์กับ buy & hold ไม่เกิน 600 จุด ไม่มีรายการซื้อขายเพราะมีราคา |
 | POST | `/backtests/{id}/walk-forward` | D O | 202 job (07 ข้อ 5.1) |
+| GET | `/backtests/{id}/walk-forward` | D O | ผลล่าสุดที่สำเร็จของ run นี้: ค่าสรุปและแต่ละช่วง |
 | POST | `/backtests/{id}/sensitivity` | D O | 202 job (07 ข้อ 5.2) |
+| GET | `/backtests/{id}/sensitivity` | D O | ผลล่าสุดที่สำเร็จของ run นี้: Sharpe ของเพื่อนบ้านทุกชุด |
 | POST | `/backtests/{id}/audit` | D O | 202 job |
 | GET | `/audits?backtest_id=` | D O | ผลตรวจของ run นั้น ใหม่สุดก่อน |
-| GET | `/audits/{id}` | D O | |
+| GET | `/audits/{id}` | D O | รายงานตามข้อ 6 เหมือนตอนที่ตรวจ สิ่งที่เปลี่ยนหลังจากนั้นอยู่ใน `meta.warnings` |
 | POST | `/montecarlo/{kind}` | D O | 202 job `kind`: `bootstrap`, `permutation`, `cost_stress`, `synthetic`, `price` |
 | POST | `/pairs/analyze` | D O | 202 job |
 | GET | `/pairs/scan?universe=` | D O | ผลที่คำนวณไว้ |
@@ -179,12 +189,20 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 | GET | `/jobs/{id}` | D O | เห็นเฉพาะงานของตัวเอง |
 | DELETE | `/jobs/{id}` | D O | ยกเลิกงานที่รอหรือกำลังทำ ไม่เก็บผลและไม่นับ trial งานที่จบแล้วได้ `409` รวม family ของเดโม |
 
-งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ `error_code` ของงานที่ล้มเหลวใช้รหัสในข้อ 2
+งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ `error_code` ของงานที่ล้มเหลวใช้รหัสในข้อ 2 ส่วน walk-forward และ sensitivity คืน `id` ของ run เพราะอ่านผลจาก `/backtests/{id}/walk-forward` และ `/backtests/{id}/sensitivity`
+
+**ผลของ walk-forward และ sensitivity มี 3 กรณี**
+
+| กรณี | คำตอบ |
+|---|---|
+| มีผล | `200` และ `result` |
+| เคยรันแล้วแต่ถูก `qts purge` ล้าง | `200` โดย `result` เป็น `null` และ `notes.result.empty` เป็น `PURGED` |
+| run นี้ไม่เคยรันสำเร็จ | `404 NOT_FOUND` โดย `details` เป็น `{"reason": "never_run"}` ส่วน run ที่ไม่มีหรือเป็นของคนอื่น `details` ว่าง |
 
 `freshness` ของผลที่เก็บไว้ (`/backtests/{id}`) เป็น `eod` หรือ `simulated` เสมอ เพราะเป็นผลของช่วงวันของมันเอง ข้อมูลที่เปลี่ยนไปบอกด้วย `DATA_CHANGED` ส่วน preview และ `POST /backtests` ใช้กฎ `stale` ตามปกติ รายการ `/backtests` มี `as_of` และ `freshness` เป็น `null` เพราะแต่ละ run มี `end` ของตัวเอง buy & hold ที่ใช้เทียบไม่นับเป็น trial
 
 **เดโม:** เก็บทุกอย่างใน `jobs` เท่านั้น ไม่เขียน `backtest_runs`, `trials`, `audit_reports` หรือ `strategy_families`
-- `id` ของ family, backtest และ audit คือ `jobs.id` และ `resource_id` เท่ากับ `job_id`
+- `id` ของ family, backtest และ audit คือ `jobs.id` และ `resource_id` เท่ากับ `job_id` ยกเว้น walk-forward และ sensitivity ตามข้างบน
 - `POST /families` สร้างแถว `kind = 'family'` ที่ `succeeded` ทันที ไม่เข้าคิวและไม่นับในเพดานงาน
 - รายการและจำนวน trial คิดจากงานใน session เดียวกันที่ยังไม่หมดอายุ `id` ของ session อื่นได้ `404`
 - ผลตัวอย่างกลาง (`session_id` เป็น `NULL`, 03 ข้อ 10) อ่านด้วย `id` ได้ทุกคน แต่ไม่อยู่ในรายการและไม่นับ trial
@@ -251,7 +269,12 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 | `POST /backtests/{id}/sensitivity` | ไม่มี ระบบเก็บ `{"run_id": "…"}` ใน `jobs.request` (04 ข้อ 5) |
 | `POST /backtests/{id}/audit` | `paths` 1,000–10,000 เริ่มต้น 10,000 (`hosted` 2,000), `seed` |
 
-`grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ค่านอกช่วง ผิดชนิด หรือชื่อผิดตอบ `422 VALIDATION` พร้อมบอกจุดที่ผิด พารามิเตอร์ที่ไม่อยู่ใน `grid` ใช้ค่าจาก `params` ตัดเฉพาะชุดที่ผิดเงื่อนไขร่วม เช่น `fast ≥ slow` และแจ้งจำนวนใน `warnings` ชุดที่ซ้ำกันนับครั้งเดียว ถ้าชุดในคำขอมาจาก sensitivity ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
+`grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ค่านอกช่วง ผิดชนิด หรือชื่อผิดตอบ `422 VALIDATION` พร้อมบอกจุดที่ผิด พารามิเตอร์ที่ไม่อยู่ใน `grid` ใช้ค่าจาก `params` ตัดเฉพาะชุดที่ผิดเงื่อนไขร่วม เช่น `fast ≥ slow` และแจ้งจำนวนใน `warnings` ชุดที่ซ้ำกันนับครั้งเดียว ถ้าชุดในคำขอมาจาก sensitivity หรือ audit ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
+
+**walk-forward, sensitivity และ audit ของ run ที่มีอยู่**
+- family ที่ซ่อนได้ `409` เหมือน backtest และช่วงของ run ที่เกินเพดานใน 02 ข้อ 6 ได้ `422 LIMIT_EXCEEDED`
+- `paths` เกินเพดานได้ `422 LIMIT_EXCEEDED` พร้อม `max_paths` ส่วนน้อยกว่า 1,000 ได้ `422 VALIDATION`
+- ราคาต้องครบทั้งวันแรกและวันสุดท้ายของ config ไม่เช่นนั้นได้ `422 INSUFFICIENT_DATA` พร้อม `symbols` เพราะ config ชื่อเดิมจะกลายเป็นช่วงที่สั้นลงโดยไม่มีใครรู้ audit ตรวจทุกสินทรัพย์ใน family ส่วนอีกสองงานตรวจเฉพาะของ run นั้น ตรวจตอนกดและตรวจซ้ำตอนงานเริ่ม ถ้าหายระหว่างรอ งานจบด้วย `INSUFFICIENT_DATA`
 
 **ปรับช่วงวันก่อนเสมอ:** `start` และ `end` ที่ส่งมาปรับเข้าหาวันที่มีราคาจริงในช่วงนั้น แล้วเตือน `WINDOW_ADJUSTED` พร้อมวันที่ขอและวันที่ใช้ ทำก่อนคิด `config_hash`, เพดานจำนวนวัน และ `WINDOW_MISMATCH` ช่วงที่ให้ราคาชุดเดียวกันจึงเป็น trial เดียวกัน ช่วงที่มีวันซื้อขายไม่ถึง 2 วันตอบ `422 INSUFFICIENT_DATA`
 
@@ -335,7 +358,7 @@ POST /api/v1/backtests
 - `configs` คือจำนวนชุดที่ไม่ซ้ำหลังตัดชุดผิดเงื่อนไข, `trials_to_add` นับเฉพาะ `config_hash` ที่ยังไม่อยู่ใน family และรวม `trials_from_sensitivity` (เพื่อนบ้าน ไม่รวมชุดที่ขอเอง) แล้ว
 - ไม่มี rf: `trials_to_add` และ `trials_from_sensitivity` เป็น `null` ด้วย เพราะไม่มี `config_hash` ให้นับ
 - `n_trials_now` นับเฉพาะงานที่เสร็จแล้ว ถ้ามีงานค้างเตือน `JOBS_PENDING`
-- `trials_from_sensitivity` เป็น 0 เสมอจนกว่า sensitivity มี (#24 ส่วน 24B2)
+- `trials_from_sensitivity` นับเพื่อนบ้านของ run ที่ sensitivity หรือ audit เสร็จก่อนคำขอนี้ และงานที่กดรันใช้รายการเดียวกันแม้มีผลตรวจเสร็จระหว่างรอคิว (04 ข้อ 5)
 - warning ใน `meta.warnings` เหมือนตอนรันจริง
 
 ## 6. ตัวอย่าง: audit
@@ -358,12 +381,13 @@ POST /api/v1/backtests
   "config": {
     "thresholds": {"G1_DATA": {"days": 750, "entries": 3, "held_min": 0.1, "held_max": 0.9}, "G3_DSR": 0.95},
     "rounds": 10000, "permutation_rounds": 1020, "pbo_blocks": 16,
-    "g2_cuts": "all", "g2_days_checked": 1259, "g2_days_total": 1259
+    "g2_cuts": "all", "g2_days_checked": 1259, "g2_days_total": 1259,
+    "external_trials": 0
   },
   "seed": 42, "code_version": "…", "data_hash": "…"
 }
 ```
-ตัวอย่างย่อเหลือ 2 ด่าน ของจริงมีครบ 8 ด่านทั้งใน `gates` และ `config.thresholds`
+ตัวอย่างย่อเหลือ 2 ด่าน ของจริงมีครบ 8 ด่านทั้งใน `gates` และ `config.thresholds` และมี `id`, `run_id`, `family_id`, `created_at` ด้วย `config.external_trials` คือส่วนของ `n_trials` ที่ผู้ใช้กรอกเอง
 
 - `status`: `pass`, `fail`, `skipped`, `not_applicable`, `info` ทุกด่านที่ไม่ใช่ `pass` ต้องมี `reason_key` และ `reason_args` (07 ข้อ 9.3) ด่านที่ `pass` ทั้งสองเป็น `null` และ `{}`
 - `id`: `G1_DATA`, `G2_LOOK_AHEAD`, `G3_DSR`, `G4_PBO`, `G5_PERMUTATION`, `G6_WALK_FORWARD`, `G7_COST_STRESS`, `G8_SENSITIVITY`

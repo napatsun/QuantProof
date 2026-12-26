@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import Field
 
 from app.db import research
-from app.db.jobs import Writer
+from app.db.jobs import SENSITIVITY, WALK_FORWARD, Writer
 from app.db.read import Reader
 from app.errors import CONFLICT, NOT_FOUND, ApiError
 from app.schemas import Envelope, Model, WarningItem
@@ -20,7 +20,8 @@ class JobStatus(Model):
     status: Literal["queued", "running", "succeeded", "failed", "interrupted", "cancelled"]
     progress: float = Field(description="From 0 to 1")
     resource_id: UUID | None = Field(
-        description="Of the result, for example for /backtests/{id}. Only after `succeeded`"
+        description="For /backtests/{id} or /audits/{id}. After a walk-forward or a sensitivity: "
+        "the run, for /backtests/{id}/walk-forward or /sensitivity. Only after `succeeded`"
     )
     error_code: str | None = Field(description="Only after `failed`")
     created_at: datetime
@@ -32,10 +33,11 @@ def show(reader: Reader, job_id: UUID) -> Envelope[JobStatus]:
     row = research.job(reader, job_id)
     if row is None:
         raise ApiError(NOT_FOUND)
-    warnings = [WarningItem(**one) for one in row.pop("request").get("warnings", [])]
+    request = row.pop("request")
+    warnings = [WarningItem(**one) for one in request.get("warnings", [])]
     sources = row.pop("sources")
-    done = row["status"] == "succeeded"
-    data = JobStatus(**row, resource_id=row["id"] if done else None)
+    result = request["run_id"] if row["kind"] in (WALK_FORWARD, SENSITIVITY) else row["id"]
+    data = JobStatus(**row, resource_id=result if row["status"] == "succeeded" else None)
     return Envelope(data=data, meta=meta(reader.is_demo, sources, warnings=warnings))
 
 

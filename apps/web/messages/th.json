@@ -148,6 +148,12 @@
       "EXTERNAL_TRIALS_WITHOUT_SHARPE": "แบบที่ลองที่อื่น {trials, number} แบบไม่มีค่า Sharpe ความแปรปรวนที่ใช้ใน DSR จึงคิดจากแบบที่ลองในระบบเท่านั้น"
     }
   },
+  "runs": {
+    "warnings": {
+      "TRIED_IN_OTHER_FAMILY": "{families, number} family อื่นเคยลองกลยุทธ์และสินทรัพย์นี้ไปแล้ว {trials, number} ชุดที่ family นี้ยังไม่ได้นับ ถ้าผลเหล่านั้นมีส่วนให้เลือกชุดนี้ ให้เพิ่มจำนวนที่ลองไปใน “ลองนอกระบบ” เอง ตอนนี้กรอกไว้ {external_trials, number} ระบบไม่เพิ่มให้ เพราะไม่รู้ว่ายอดนั้นรวมชุดเหล่านี้แล้วหรือยัง และยอดนี้ลดไม่ได้",
+      "TRIALS_ADDED_SINCE": "ผลตรวจนี้คิดตอนที่ family มี {n_trials, number} trial ตอนนี้มี {n_trials_now, number} ยิ่งลองมากยิ่งผ่านยาก ให้ตรวจใหม่เพื่อใช้จำนวนปัจจุบัน"
+    }
+  },
   "tradecheck": {
     "verdicts": {
       "INCONCLUSIVE": "ข้อมูลยังไม่พอ",

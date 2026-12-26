@@ -2,6 +2,9 @@
 
 The database first, in one transaction. Then the files, the trial database, and a VACUUM, because
 a deleted row stays on the disk until then. At the end everything is counted again.
+
+No job of the API runs meanwhile. One that has read the prices before would store its daily values
+after all of them were deleted.
 """
 
 import json
@@ -14,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.db.queue import no_worker
 from sqlalchemy import Connection, Engine, text
 
 from pipelines.jobs import trial
@@ -26,6 +30,8 @@ WITH_TRIAL = "alpaca"  # `qts trial` reads nothing else that must be deleted
 MANIFEST = "manifest.json"
 IGNORED = frozenset({".DS_Store", ".gitkeep"})
 WAIT = "30s"  # for a lock of another program, before VACUUM gives up
+JOB_SECONDS = 60
+"""For the job that the API does now. Without its end, nothing is deleted."""
 
 type Say = Callable[[str], None]
 
@@ -138,33 +144,40 @@ def purge(
         say("nothing was deleted")
         return EXIT_CODES[FAILED]
 
-    problems = []
-    delete(connection, source)
-    connection.commit()
-    problems += remove(files, root)
-    if trial_state:
-        with _noted(problems, "the trial database"):
-            trial.drop(url)
-    with _noted(problems, "VACUUM: stop `make dev` and run this again"):
-        _vacuum(engine)
+    say(f"if the API does a job now, this waits for its end, at most {JOB_SECONDS} seconds")
+    with no_worker(engine, JOB_SECONDS) as free:
+        if not free:
+            raise JobError(
+                "nothing was deleted, because a job of the API still runs. "
+                "Cancel it or stop `make dev`, and run this again"
+            )
+        problems = []
+        delete(connection, source)
+        connection.commit()
+        problems += remove(files, root)
+        if trial_state:
+            with _noted(problems, "the trial database"):
+                trial.drop(url)
+        with _noted(problems, "VACUUM: stop `make dev` and run this again"):
+            _vacuum(engine)
 
-    problems += [
-        f"{table} still has {number:,} rows"
-        for table, number in count(connection, source).items()
-        if number
-    ]
-    connection.commit()
-    files = find(root, source)
-    if files.to_delete:
-        problems.append(f"{len(files.to_delete):,} files are still there")
-    if source == WITH_TRIAL and trial.state(url):
-        problems.append("the trial database is still there")
-    left = _say_left(files, root, say) or left
-    _say_by_hand(root, source, say)
-    for problem in problems:
-        say(f"PROBLEM: {problem}")
-    say(f"purge {source}: {'FAILED' if problems else 'PARTIAL' if left else 'SUCCEEDED'}")
-    return EXIT_CODES[FAILED if problems else PARTIAL] if problems or left else 0
+        problems += [
+            f"{table} still has {number:,} rows"
+            for table, number in count(connection, source).items()
+            if number
+        ]
+        connection.commit()
+        files = find(root, source)
+        if files.to_delete:
+            problems.append(f"{len(files.to_delete):,} files are still there")
+        if source == WITH_TRIAL and trial.state(url):
+            problems.append("the trial database is still there")
+        left = _say_left(files, root, say) or left
+        _say_by_hand(root, source, say)
+        for problem in problems:
+            say(f"PROBLEM: {problem}")
+        say(f"purge {source}: {'FAILED' if problems else 'PARTIAL' if left else 'SUCCEEDED'}")
+        return EXIT_CODES[FAILED if problems else PARTIAL] if problems or left else 0
 
 
 # --- The database

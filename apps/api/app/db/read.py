@@ -43,6 +43,7 @@ FILTERS = {
     "strategy_families": ONLY_OWNER,
     "backtest_runs": ONLY_OWNER,
     "trials": ONLY_OWNER,
+    "audit_reports": ONLY_OWNER,
     "jobs": OF_CALLER,
 }
 # NOT MATERIALIZED: the indexes of the table are still used.

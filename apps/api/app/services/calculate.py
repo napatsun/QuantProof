@@ -1,57 +1,36 @@
 """The work of a backtest job. It only reads: the worker writes what comes back."""
 
+import itertools
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from typing import Any
 from uuid import UUID
 
 import numpy as np
-import pandas as pd
 from quanttouchstone import provenance
-from quanttouchstone.backtest.configs import MAX_GRID, RATE_SERIES, Config, parameter_grid
-from quanttouchstone.backtest.trials import Trial, TrialLedger, record_trials
+from quanttouchstone.backtest.configs import (
+    MAX_GRID,
+    RATE_SERIES,
+    Config,
+    neighbours,
+    parameter_grid,
+)
+from quanttouchstone.backtest.trials import TrialLedger, record_trials
 from quanttouchstone.backtest.validation import Evaluation, evaluate, window_hash
 
 from app.db import research
+from app.db.jobs import RunResult
 from app.db.market import read_market
 from app.db.read import Reader
 from app.db.trials import config_from_json
-from app.services.requests import used_sources, with_grid
-from app.worker import Result, Tick
+from app.services.inputs import Snapshot, first_day, need_data, used_sources
+from app.services.requests import with_grid
+from app.worker import Tick
 
 MAX_POINTS = 600
 
 
-class Watched:
-    """A ledger to read from, which keeps what is added, and calls `tick` before each config."""
-
-    def __init__(self, ledger: TrialLedger, tick: Tick, total: int) -> None:
-        self._ledger = ledger
-        self._tick = tick
-        self._total = total
-        self._done = 0
-        self.added: tuple[Trial, ...] = ()
-
-    @property
-    def external_trials(self) -> int:
-        return self._ledger.external_trials
-
-    def configs(self) -> tuple[Config, ...]:
-        return self._ledger.configs()
-
-    def examined(self) -> tuple[Config, ...]:
-        return self._ledger.examined()
-
-    def find(self, config_hash: str, data_hash: str, code_version: str) -> Trial | None:
-        self._tick(self._done / self._total)
-        self._done += 1
-        return self._ledger.find(config_hash, data_hash, code_version)
-
-    def add(self, trials: Iterable[Trial]) -> None:
-        self.added = tuple(trials)
-
-
-def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> Result:
+def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> RunResult:
     family = research.family(reader, UUID(request["family_id"]))
     if family is None:
         raise LookupError("the family is gone")
@@ -59,8 +38,14 @@ def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> Result:
     base = config_from_json({**request, "instrument_ids": [market.instrument_id]})
     grid = parameter_grid(base.strategy, base.params, request["grid"], limit=MAX_GRID)
     configs = with_grid(base, grid)
-    ledger = Watched(research.ledger(reader, family), tick, len(configs))
-    record_trials(ledger, configs, market)
+    stored = research.ledger(reader, family)
+    counted = _neighbours(reader, request.get("counted_runs", ()), stored)
+    need_data((*configs, *counted), {market.instrument_id: market})
+    done = itertools.count()
+    total = len(configs) + len(counted)
+    ledger = Snapshot(stored, lambda: tick(next(done) / total))
+    record_trials(ledger, (*configs, *counted), market)
+    trials = tuple(ledger.rows.values())
 
     main = configs[0]
     result = evaluate(main, market)
@@ -69,7 +54,7 @@ def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> Result:
         Config("buy_hold", {}, main.instrument_ids, main.start, main.end, main.costs, main.rf),
         market,
     )
-    sharpes = {trial.config.config_hash: trial.sharpe_per_period for trial in ledger.added}
+    sharpes = {trial.config.config_hash: trial.sharpe_per_period for trial in trials}
     scale = market.periods_per_year**0.5
     summary = {
         **_metrics(result),
@@ -83,10 +68,8 @@ def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> Result:
             for config in configs
         ],
     }
-    first = market.prices.index[
-        max(0, market.prices.index.searchsorted(pd.Timestamp(main.start)) - result.warm_up_days)
-    ]
-    return Result(
+    first = first_day(main, market)
+    return RunResult(
         run={
             "family_id": family.id,
             "strategy": main.strategy,
@@ -96,20 +79,35 @@ def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> Result:
             "seed": request["seed"],
             "code_version": provenance.CODE_VERSION,
             "data_hash": window_hash(main, market),
-            "metrics": {**summary, "data_from": first.date().isoformat()},
+            "metrics": {**summary, "data_from": first.isoformat()},
             "equity": _equity(result, holding),
             "sources": list(
                 used_sources(
                     reader,
                     market.instrument_id,
-                    first.date(),
+                    first,
                     main.end,
                     with_series=main.rf == RATE_SERIES,
                 )
             ),
         },
-        trials=ledger.added,
+        trials=trials,
     )
+
+
+def _neighbours(reader: Reader, run_ids: Iterable[str], ledger: TrialLedger) -> tuple[Config, ...]:
+    """The neighbours that the preview said it would count. The audits of now are not asked again:
+    one that ended while this job waited was not on the page when the user pressed the button."""
+    known = {config.config_hash for config in ledger.configs()}
+    found: dict[str, Config] = {}
+    for run_id in run_ids:
+        run = research.run(reader, UUID(run_id))
+        if run is None:
+            raise LookupError("a run is gone")
+        for config in neighbours(run.whole_config).configs:
+            if config.config_hash not in known:
+                found.setdefault(config.config_hash, config)
+    return tuple(found.values())
 
 
 def _metrics(result: Evaluation) -> dict[str, Any]:

@@ -1,7 +1,8 @@
 """The queue as the worker sees it: jobs of every caller, the oldest first (spec 02, section 7).
 
-The worker holds WORKER_LOCK while it works, so there is one worker for a database, also if two
-APIs were started. That is why a job that is `running` when the lock is taken was cut off.
+The worker holds WORKER_LOCK during each job, so there is one worker for a database, also if two
+APIs were started. That is why a job that is `running` when the lock is taken was cut off. Between
+two jobs it lets go, and Postgres gives the lock to who waits for it: `qts purge`, for example.
 """
 
 from collections.abc import Iterator
@@ -10,11 +11,14 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
+from psycopg.errors import LockNotAvailable
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 
 from app.db.write import update
 
 WORKER_LOCK = 21_000_011
+UNLOCK = text("SELECT pg_advisory_unlock(:key)")
 
 
 @dataclass(frozen=True)
@@ -28,14 +32,45 @@ class Job:
 
 @contextmanager
 def only_worker(engine: Engine) -> Iterator[bool]:
-    """False if another worker is at work now."""
+    """False if another worker is at work now, or somebody waits for it to end."""
     with engine.connect() as connection:
         connection.detach()  # closing it really ends the session, and that releases the lock
         taken = connection.execute(
             text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK}
         ).scalar_one()
         connection.commit()
-        yield bool(taken)
+        try:
+            yield bool(taken)
+        finally:
+            if taken:  # now, and not when the server sees that the session is over
+                connection.execute(UNLOCK, {"key": WORKER_LOCK})
+
+
+@contextmanager
+def no_worker(engine: Engine, seconds: int) -> Iterator[bool]:
+    """Nothing of a job is stored inside of this. False if a job still ran after `seconds`.
+
+    Jobs can be added, and they wait. One that was cut off, or whose worker lost its lock, ends
+    here, so it cannot store anything later either.
+    """
+    with engine.connect() as connection:
+        connection.detach()
+        connection.execute(text(f"SET lock_timeout = '{int(seconds)}s'"))
+        try:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": WORKER_LOCK})
+            free = True
+        except OperationalError as error:
+            if not isinstance(error.orig, LockNotAvailable):
+                raise
+            free = False
+        connection.rollback()  # it ends the transaction, not the lock of the session
+        if free:
+            interrupt_running(engine)
+        try:
+            yield free
+        finally:
+            if free:
+                connection.execute(UNLOCK, {"key": WORKER_LOCK})
 
 
 def interrupt_running(engine: Engine) -> int:

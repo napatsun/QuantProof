@@ -33,11 +33,12 @@ V1 = "/api/v1"
 
 @dataclass(frozen=True)
 class Ids:
-    """What one caller has: an instrument, and a family with a finished run."""
+    """What one caller has: an instrument, and a family with a finished run and its checks."""
 
     instrument_id: int
     family_id: str
     run_id: str
+    audit_id: str = str(UUID(int=3))
 
     @property
     def job_id(self) -> str:
@@ -79,6 +80,13 @@ REQUESTS: dict[str, list[tuple[str, Body | None]]] = {
     f"POST {V1}/backtests": [("", new_run)],
     f"POST {V1}/backtests/preview": [("", new_run)],
     f"GET {V1}/backtests/{{run_id}}": [("", None)],
+    f"POST {V1}/backtests/{{run_id}}/walk-forward": [("", None)],
+    f"GET {V1}/backtests/{{run_id}}/walk-forward": [("", None)],
+    f"POST {V1}/backtests/{{run_id}}/sensitivity": [("", None)],
+    f"GET {V1}/backtests/{{run_id}}/sensitivity": [("", None)],
+    f"POST {V1}/backtests/{{run_id}}/audit": [("", lambda ids: {"paths": 1000, "seed": 7})],
+    f"GET {V1}/audits": [("?backtest_id={run_id}", None)],
+    f"GET {V1}/audits/{{audit_id}}": [("", None)],
     f"GET {V1}/jobs/{{job_id}}": [("", None)],
     f"DELETE {V1}/jobs/{{job_id}}": [("", None)],  # it is finished, so the answer is a conflict
 }
@@ -147,7 +155,7 @@ def ids_of(client: TestClient, word: str) -> list[int]:
 
 
 def lab(client: TestClient, instrument_id: int) -> Ids:
-    """Make a family with one finished run, through the API."""
+    """Make a family with one finished run and all of its checks, through the API."""
     body = {"name": "Hiddenreal family", "hypothesis": "Hiddenreal idea"}
     if client.headers.get("X-Demo-Session"):
         body = {"name": "mine", "hypothesis": "mine"}
@@ -155,7 +163,12 @@ def lab(client: TestClient, instrument_id: int) -> Ids:
     sent = client.post(f"{V1}/backtests", json=new_run(Ids(instrument_id, family, "")))
     assert sent.status_code == 202, sent.text
     client.app.state.worker.drain()  # type: ignore[attr-defined]
-    return Ids(instrument_id, family, sent.json()["data"]["job_id"])
+    run_id = sent.json()["data"]["job_id"]
+    for name in ("walk-forward", "sensitivity", "audit"):
+        sent = client.post(f"{V1}/backtests/{run_id}/{name}")
+        assert sent.status_code == 202, sent.text
+    client.app.state.worker.drain()  # type: ignore[attr-defined]
+    return Ids(instrument_id, family, run_id, sent.json()["data"]["job_id"])
 
 
 def send(
@@ -169,8 +182,13 @@ def send(
         family_id=ids.family_id,
         run_id=ids.run_id,
         job_id=ids.job_id,
+        audit_id=ids.audit_id,
     )
-    return client.request(method, url, json=body(ids) if body else None, **more)
+    answer = client.request(method, url, json=body(ids) if body else None, **more)
+    if answer.status_code == 202:  # else the queue is full after five of them
+        ended = client.delete(f"{V1}/jobs/{answer.json()['data']['job_id']}")
+        assert ended.status_code == 200, ended.text
+    return answer
 
 
 def every_request() -> Iterator[tuple[str, str, Body | None]]:
