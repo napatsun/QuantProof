@@ -158,14 +158,14 @@ name = "app.db must not know the rest of the API"
 type = "layers"
 containers = ["app"]
 layers = [
-    "main : startup : routers : services : auth : llm : errors : limits : logs : schemas",
+    "main : worker : startup : routers : services : auth : llm : errors : limits : logs : schemas",
     "db",
 ]
 exhaustive = true
 
 # `Reader` keeps the demo and the real data apart, so a route must not open its own connection.
 [[tool.importlinter.contracts]]
-name = "routes read the database through the reader of app.auth.access"
+name = "routes use the database through the reader and the writer of app.auth.access"
 type = "forbidden"
 source_modules = ["app.routers", "app.services"]
 forbidden_modules = ["app.db.engine"]

@@ -61,4 +61,10 @@ class ErrorAnswer(Model):
 
 def errors(*codes: str) -> dict[int | str, dict[str, Any]]:
     """For `responses` of a route."""
-    return {STATUS[code]: {"model": ErrorAnswer, "description": code} for code in codes}
+    named: dict[int | str, list[str]] = {}
+    for code in codes:
+        named.setdefault(STATUS[code], []).append(code)
+    return {
+        status: {"model": ErrorAnswer, "description": " or ".join(found)}
+        for status, found in named.items()
+    }

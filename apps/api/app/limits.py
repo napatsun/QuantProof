@@ -13,6 +13,7 @@ from app.errors import RATE_LIMITED, ApiError
 
 MINUTE = 60
 READ_DEMO, READ_DEMO_ALL, READ_OWNER = 60, 300, 300
+JOBS_DEMO, JOBS_OWNER = 5, 30
 
 
 class Limiter:

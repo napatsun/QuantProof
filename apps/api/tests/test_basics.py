@@ -171,5 +171,21 @@ def test_only_our_web_may_ask(no_database: TestClient) -> None:
     assert "access-control-allow-origin" not in answer.headers
     answer = no_database.get(STRATEGIES, headers={"Origin": other})
     assert "access-control-allow-origin" not in answer.headers
+    # A change is asked for first, and only our web gets a yes.
+    for method in ("POST", "PUT", "DELETE"):
+        change = {
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "content-type,x-demo-session",
+        }
+        path = "/api/v1/families"
+        answer = no_database.options(path, headers={"Origin": ours, **change})
+        assert (answer.status_code, answer.headers["access-control-allow-origin"]) == (200, ours)
+        assert method in answer.headers["access-control-allow-methods"]
+        assert "content-type" in answer.headers["access-control-allow-headers"].lower()
+        answer = no_database.options(path, headers={"Origin": other, **change})
+        assert answer.status_code == 400
+        assert "access-control-allow-origin" not in answer.headers
+    patch = {"Access-Control-Request-Method": "PATCH"}
+    assert no_database.options(STRATEGIES, headers={"Origin": ours, **patch}).status_code == 400
     with pytest.raises(StartupError, match="WEB_ORIGIN"):
         check_environment({"API_JWT_SECRET": "x" * 32, "WEB_ORIGIN": "*"})
