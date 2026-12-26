@@ -1,6 +1,6 @@
 # QuantTouchstone: ชุดเอกสาร Spec
 
-**เวอร์ชัน:** 1.6.22 (26 ธ.ค. 2026) คิวงาน families และ backtest ใน API ดูท้ายไฟล์
+**เวอร์ชัน:** 1.6.23 (26 ธ.ค. 2026) audit, walk-forward และ sensitivity ใน API ดูท้ายไฟล์
 
 **QuantTouchstone** คือแพลตฟอร์มวิเคราะห์ตลาดและตรวจสอบกลยุทธ์เชิงปริมาณ จุดต่างจาก dashboard หุ้นทั่วไปคือทุกผลลัพธ์ต้องตอบได้ว่า "นี่คือหลักฐาน หรือแค่โชค"
 
@@ -85,6 +85,15 @@
 8. ห้ามให้คนอื่นหรือ AI ภายนอกเห็นข้อมูลจาก Alpaca, Finnhub และผลที่คำนวณ รวมใน repo, CI log และ CV ข้อยกเว้นเดียวอยู่ใน 11 ข้อ 7
 
 ## บันทึกการเปลี่ยนแปลง
+
+### 1.6.23 (26 ธ.ค. 2026)
+ส่วนที่สามของ Core API (#24 ส่วน 24B2)
+- **Endpoint ใหม่ (05 ข้อ 3):** `GET /backtests/{id}/walk-forward` และ `GET /backtests/{id}/sensitivity` อ่านผลล่าสุดที่สำเร็จ, แยกผลที่ล้างแล้ว (`PURGED`) ออกจากที่ไม่เคยรัน (`404` พร้อม `never_run`) และ `resource_id` ของสองงานนี้คือ `id` ของ run
+- **นับ trial (04 ข้อ 5):** เพื่อนบ้านนับตามที่ sensitivity หรือ audit เสร็จก่อนกดรัน งานจึงได้ `N` ตาม preview แม้มีผลตรวจเสร็จระหว่างรอคิว ส่วน `N` ของ audit คือตอนงานเริ่ม
+- **คำเตือน (05 ข้อ 2):** เพิ่ม `TRIALS_ADDED_SINCE`, `TRIED_IN_OTHER_FAMILY` มี `external_trials` ไม่นับชุดที่ family นี้มีแล้ว และไม่เสนอยอดรวม, `SENSITIVITY_COUNTED` มี `trials`, `JOBS_PENDING` นับ audit และ sensitivity ด้วย
+- **ข้อมูลที่หายไป (05 ข้อ 4.2):** ต้องมีราคาทั้งวันแรกและวันสุดท้ายของ config ไม่เช่นนั้นได้ `INSUFFICIENT_DATA` พร้อม symbol ทั้งตอนกดและตอนงานเริ่ม
+- **ที่เก็บผล (04 ข้อ 5):** รายงานของ owner อยู่ใน `audit_reports` ส่วน walk-forward และ sensitivity อยู่ใน `jobs.result` ไม่มี `DIVIDEND_GAP` ในที่ที่ `qts purge` ไม่ล้าง และรายงานมี `config.external_trials`
+- **คิวงาน (02 ข้อ 7):** audit หยุดได้ระหว่างด่าน, worker คืน lock หลังจบแต่ละงาน และ `qts purge` ไม่รันพร้อมงานใน API (04 ข้อ 7) เพราะงานที่อ่านราคาไปก่อนเคยเขียน `equity` กลับมาหลังลบเสร็จ
 
 ### 1.6.22 (26 ธ.ค. 2026)
 ส่วนที่สองของ Core API (#24 ส่วน 24B1)
