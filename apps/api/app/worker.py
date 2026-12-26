@@ -22,7 +22,7 @@ from app.db.engine import get_engine
 from app.db.jobs import DemoWriter, OwnerWriter, Result, Writer
 from app.db.queue import Job
 from app.db.read import Reader
-from app.errors import INTERNAL, NOT_FOUND
+from app.errors import INTERNAL, NOT_FOUND, ApiError
 from app.logs import kind_and_place
 
 NO_DATABASE = (OperationalError, InterfaceError, ArgumentError, ConnectionLost)
@@ -35,10 +35,19 @@ logger = logging.getLogger("app.worker")
 type Tick = Callable[[float], None]
 """Called with the finished share, again and again. Raises if the job must stop."""
 type Task = Callable[[Reader, Mapping[str, Any], Tick], Result]
+type Work = Callable[[Tick], Result]
+type Load = Callable[[Reader, Mapping[str, Any]], Work]
+"""Reads what the job needs. `qts` can then let go of the database before the long part.
+
+Only the trials of a family of the owner are still read later, one after the other."""
 
 
 class Stop(Exception):
     """The job must not go on."""
+
+
+def task(load: Load) -> Task:
+    return lambda reader, request, tick: load(reader, request)(tick)
 
 
 class Worker:
@@ -142,7 +151,7 @@ class Worker:
 
 
 def _code(error: Exception) -> str:
-    if isinstance(error, BacktestError):
+    if isinstance(error, BacktestError | ApiError):
         return error.code
     return NOT_FOUND if type(error) is LookupError else INTERNAL
 

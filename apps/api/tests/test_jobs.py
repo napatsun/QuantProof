@@ -352,7 +352,7 @@ def test_a_purge_that_waited_too_long_deletes_nothing(
         purging, codes = purge_in_thread(monkeypatch, tmp_path)
         purging.join(20)
     assert codes == [1]
-    assert "nothing was deleted, because a job of the API still runs" in capsys.readouterr().err
+    assert "nothing was deleted, because a job still runs" in capsys.readouterr().err
     with long_market.connect() as connection:
         query = text("SELECT count(*) FROM prices_daily WHERE source = 'alpaca'")
         assert connection.execute(query).scalar_one() > 0

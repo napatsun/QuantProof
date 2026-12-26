@@ -41,7 +41,8 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 ผิดพลาด:
 ```json
 {"error": {"code": "LIMIT_EXCEEDED", "message_key": "errors.limit",
-           "details": {"max_paths": 2000}, "request_id": "..."}}
+           "details": {"max_paths": 2000, "command": "uv run --env-file .env qts mc run …"},
+           "request_id": "..."}}
 ```
 
 - ผลตอบแทน, yield และน้ำหนักเป็นทศนิยม (`0.0125` = 1.25%) หน้าเว็บเป็นคนจัดรูปแบบ
@@ -71,6 +72,8 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 | `/backtests` | ทุกช่องใน `metrics` | `next_cursor` |
 | `/backtests/{id}` | ทุกช่องใน `metrics`, `equity` และ `configs.sharpe` บอกครั้งเดียว พร้อม `configs` คือจำนวนชุดที่ว่าง | `purged_at` |
 | `/backtests/{id}/walk-forward`, `/backtests/{id}/sensitivity` | `result`, ค่าสรุปทุกช่อง และคอลัมน์ของรายการข้างใน บอกครั้งเดียวต่อคอลัมน์ พร้อมจำนวนที่ว่าง เช่น `folds.test_sharpe` | ไม่มี |
+| `/montecarlo/{id}` | `result` และทุกช่องใน `result` ของสองโมเดลใน `price` ใช้ชื่อเช่น `gbm.touch_probability` | `run_id` ของ `price`, `rf` ของ `price` เมื่อ `mu` ไม่ใช่ `rf` |
+| `/tradecheck` | ไม่มี เหตุผลอยู่ใน `reasons` และ `message` (07 ข้อ 10) | ค่าที่ข้อมูลไม่พอ และ `n_trades` กับ `extra_cost_bps` ของแบบมูลค่าพอร์ต |
 | `/audits` | ไม่มี | `next_cursor` |
 | `/audits/{id}` | ไม่มี เหตุผลอยู่ใน `reason_key` ของด่าน | `value`, `threshold` และค่าใน `reason_args` ของด่าน |
 | `/backtests/preview` | ไม่มี เหตุผลอยู่ใน `blocking` | `rf`, `rf_source`, `trials_to_add`, `trials_from_sensitivity` |
@@ -95,9 +98,12 @@ endpoint ใหม่ที่มีตัวเลขของตลาดห�
 | `NOT_DEFINED` | คำนวณไม่ได้เพราะตัวหารเป็นศูนย์ เช่น Sharpe ของกลยุทธ์ที่ไม่เคยซื้อ |
 | `PURGED` | ลบแล้วด้วย `qts purge` (04 ข้อ 7) |
 | `NO_FOLDS` | ช่วงสั้นกว่า 630 วัน จึงแบ่ง walk-forward ไม่ได้ |
+| `NO_TARGET` | `price` ที่ไม่ได้ส่ง `target_price` |
+| `TOO_FEW_SHIFTS` | ช่วงสั้นเกินกว่าจะเลื่อนสัญญาณใน permutation |
+| `NO_TRADES`, `LOSS_WITHOUT_COSTS` | ไม่มีจุดคุ้มทุนใน cost stress เพราะไม่มีการซื้อขาย หรือขาดทุนแม้ไม่มีต้นทุน |
 | `NO_NEIGHBOURS` | กลยุทธ์ไม่มีพารามิเตอร์ หรือเพื่อนบ้านทุกชุดอยู่นอกขอบเขต |
 
-**คำเตือนของ backtest, walk-forward, sensitivity และ audit** (`meta.warnings`)
+**คำเตือนของ backtest, walk-forward, sensitivity, audit และ Monte Carlo** (`meta.warnings`)
 
 | `code` | `args` | ความหมาย |
 |---|---|---|
@@ -105,7 +111,7 @@ endpoint ใหม่ที่มีตัวเลขของตลาดห�
 | `WINDOW_MISMATCH` | `start`, `end`, `last_start`, `last_end` | ช่วงไม่ตรงกับ run ล่าสุด (ข้อ 4.2) |
 | `CONFIGS_DROPPED` | `configs` | จำนวนชุดที่ตัดเพราะผิดเงื่อนไขร่วม |
 | `TRIED_IN_OTHER_FAMILY` | `trials`, `families`, `external_trials` | family อื่นเคยลองกลยุทธ์และสินทรัพย์นี้ รวม family ที่ซ่อน ไม่นับชุดที่ family นี้มีอยู่แล้ว `N` ไม่ได้นับส่วนนี้ มีใน preview, ตอนรัน และ audit |
-| `JOBS_PENDING` | `jobs` | family มีงานที่ยังไม่เสร็จ backtest และ preview นับ backtest, sensitivity และ audit ส่วน audit และ walk-forward นับเฉพาะ backtest |
+| `JOBS_PENDING` | `jobs` | family มีงานที่ยังไม่เสร็จ backtest และ preview นับ backtest, sensitivity และ audit ส่วน audit, walk-forward, permutation และ synthetic นับเฉพาะ backtest |
 | `SENSITIVITY_COUNTED` | `trials` | จำนวนเพื่อนบ้านที่นับเพิ่ม เพราะเห็นผลแล้วจึงเปลี่ยนมาใช้ (04 ข้อ 5) |
 | `TRIALS_ADDED_SINCE` | `n_trials`, `n_trials_now` | เปิดรายงาน audit ที่ family มี trial เพิ่มหลังตรวจ คำตัดสินเดิมไม่เปลี่ยน |
 | `DATA_CHANGED`, `DATA_NOT_COMPARED` | ว่าง | 04 ข้อ 5 |
@@ -180,16 +186,17 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 | GET | `/audits?backtest_id=` | D O | ผลตรวจของ run นั้น ใหม่สุดก่อน |
 | GET | `/audits/{id}` | D O | รายงานตามข้อ 6 เหมือนตอนที่ตรวจ สิ่งที่เปลี่ยนหลังจากนั้นอยู่ใน `meta.warnings` |
 | POST | `/montecarlo/{kind}` | D O | 202 job `kind`: `bootstrap`, `permutation`, `cost_stress`, `synthetic`, `price` |
+| GET | `/montecarlo/{id}` | D O | ผลของงานที่สำเร็จ ทุกชนิด (ข้อ 4.3) |
 | POST | `/pairs/analyze` | D O | 202 job |
 | GET | `/pairs/scan?universe=` | D O | ผลที่คำนวณไว้ |
 | POST | `/portfolio/analyze` | D O | น้ำหนักที่กำหนดเอง |
 | POST | `/portfolio/optimize` | D O | 202 job |
 | GET | `/sharpe?scope=&window=&rf_annual=` | D O | F-15 |
-| POST | `/tradecheck` | D O | multipart ตอบทันที |
+| POST | `/tradecheck` | D O | multipart ตอบทันที ไม่เก็บอะไร (ข้อ 4.4) |
 | GET | `/jobs/{id}` | D O | เห็นเฉพาะงานของตัวเอง |
 | DELETE | `/jobs/{id}` | D O | ยกเลิกงานที่รอหรือกำลังทำ ไม่เก็บผลและไม่นับ trial งานที่จบแล้วได้ `409` รวม family ของเดโม |
 
-งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ `error_code` ของงานที่ล้มเหลวใช้รหัสในข้อ 2 ส่วน walk-forward และ sensitivity คืน `id` ของ run เพราะอ่านผลจาก `/backtests/{id}/walk-forward` และ `/backtests/{id}/sensitivity`
+งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}`, `/audits/{id}` หรือ `/montecarlo/{id}` ต่อ `error_code` ของงานที่ล้มเหลวใช้รหัสในข้อ 2 ส่วน walk-forward และ sensitivity คืน `id` ของ run เพราะอ่านผลจาก `/backtests/{id}/walk-forward` และ `/backtests/{id}/sensitivity`
 
 **ผลของ walk-forward และ sensitivity มี 3 กรณี**
 
@@ -243,7 +250,7 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 
 ## 4. ฟิลด์ของคำขอ
 
-ใช้กับทุกคำขอ: ฟิลด์ที่ไม่รู้จักตอบ `422 VALIDATION`, `seed` เริ่มต้น 42, `start` กับ `end` ต้องส่งทั้งคู่หรือไม่ส่งเลย ไม่เช่นนั้นตอบ `422 VALIDATION`, ค่าเกินเพดานใน 02 ข้อ 6 ตอบ `422 LIMIT_EXCEEDED` คำสั่ง CLI ใช้ชื่อฟิลด์และค่าตั้งต้นชุดเดียวกัน
+ใช้กับทุกคำขอ: ฟิลด์ที่ไม่รู้จักตอบ `422 VALIDATION`, `seed` เริ่มต้น 42, `start` กับ `end` ต้องส่งทั้งคู่หรือไม่ส่งเลย ไม่เช่นนั้นตอบ `422 VALIDATION`, ค่าเกินเพดานใน 02 ข้อ 6 ตอบ `422 LIMIT_EXCEEDED` พร้อม `details.command` คำสั่ง CLI ใช้ชื่อฟิลด์และค่าตั้งต้นชุดเดียวกัน
 
 ### 4.1 `rf`
 `{"series": "UST13W"}` หรือ `{"annual": 0.02}` โดย `annual` อยู่ระหว่าง −0.05 ถึง 0.25
@@ -272,7 +279,7 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 `grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ค่านอกช่วง ผิดชนิด หรือชื่อผิดตอบ `422 VALIDATION` พร้อมบอกจุดที่ผิด พารามิเตอร์ที่ไม่อยู่ใน `grid` ใช้ค่าจาก `params` ตัดเฉพาะชุดที่ผิดเงื่อนไขร่วม เช่น `fast ≥ slow` และแจ้งจำนวนใน `warnings` ชุดที่ซ้ำกันนับครั้งเดียว ถ้าชุดในคำขอมาจาก sensitivity หรือ audit ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
 
 **walk-forward, sensitivity และ audit ของ run ที่มีอยู่**
-- family ที่ซ่อนได้ `409` เหมือน backtest และช่วงของ run ที่เกินเพดานใน 02 ข้อ 6 ได้ `422 LIMIT_EXCEEDED`
+- family ที่ซ่อนได้ `409` เหมือน backtest และช่วงของ run ที่เกินเพดานใน 02 ข้อ 6 ได้ `422 LIMIT_EXCEEDED` เช่น run ที่ยาวกว่านั้นจาก `qts backtest run` ซึ่งยังเปิดดูด้วย `GET` ได้ คำสั่งที่บอกคือ `qts audit run` ทั้งสามงาน เพราะ audit มี walk-forward (G6) และ sensitivity (G8) อยู่แล้ว
 - `paths` เกินเพดานได้ `422 LIMIT_EXCEEDED` พร้อม `max_paths` ส่วนน้อยกว่า 1,000 ได้ `422 VALIDATION`
 - ราคาต้องครบทั้งวันแรกและวันสุดท้ายของ config ไม่เช่นนั้นได้ `422 INSUFFICIENT_DATA` พร้อม `symbols` เพราะ config ชื่อเดิมจะกลายเป็นช่วงที่สั้นลงโดยไม่มีใครรู้ audit ตรวจทุกสินทรัพย์ใน family ส่วนอีกสองงานตรวจเฉพาะของ run นั้น ตรวจตอนกดและตรวจซ้ำตอนงานเริ่ม ถ้าหายระหว่างรอ งานจบด้วย `INSUFFICIENT_DATA`
 
@@ -281,7 +288,7 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 **ช่วงวันเริ่มต้นของ backtest:** ถ้า family มี run ของสินทรัพย์นั้นแล้ว ใช้ `start` และ `end` ของ run ล่าสุดของสินทรัพย์นั้นใน family ไม่เช่นนั้นใช้ 1,260 วันล่าสุด เพราะ permutation, PBO และ walk-forward เทียบเฉพาะ config ที่ช่วงวันตรงกัน (07 ข้อ 4) ถ้าช่วงเลื่อนไปทุกวัน กลุ่มจะแตกและ G5 จะผ่านง่ายเกินจริง
 - ส่งช่วงที่ไม่ตรงกับ run ล่าสุดนั้นได้ แต่ได้ warning `WINDOW_MISMATCH`
 - audit ที่ family มี trial ของสินทรัพย์เดียวกันในช่วงวันอื่น ได้ warning `TRIALS_OUTSIDE_WINDOW` พร้อมจำนวน เพราะ G5 ไม่ได้ปรับผลของ trial เหล่านั้น แต่ `N` ของ DSR ยังนับรวม
-- CLI ใช้กฎเดียวกันเมื่อระบุ `family_id` ที่มีอยู่ ถ้าไม่ระบุใช้ 1,260 วันล่าสุดและนับ trial ในหน่วยความจำ
+- CLI ใช้กฎเดียวกันเมื่อระบุ `family_id` ที่มีอยู่ ถ้าไม่ระบุใช้ 1,260 วันล่าสุดและนับ trial ในหน่วยความจำ พิมพ์ว่าไม่ได้นับ trial ไม่คืน `run_id` และใช้ผลกับ `qts audit` ไม่ได้
 
 ### 4.3 `POST /montecarlo/{kind}`
 
@@ -295,6 +302,12 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 
 `paths` ที่ไม่ระบุไว้: 100–10,000 เริ่มต้น 10,000 (`hosted` ไม่เกินและเริ่มต้น 2,000)
 
+- `run_id` ใช้กฎเดียวกับ audit: family ที่ซ่อนได้ `409`, ช่วงเกินเพดานได้ `LIMIT_EXCEEDED` และราคาต้องครบทั้งวันแรกและวันสุดท้าย
+- ค่าที่เกินเพดานได้ `max_paths`, `max_days` หรือ `max_markets` พร้อม `command` ส่วน `synthetic` ที่ใช้เวลานานเกินดู 02 ข้อ 6
+- `permutation` และ `synthetic` เลือกจากหลาย config จึงคืน `configs` คือจำนวน config ในกลุ่มเปรียบเทียบที่ใช้
+- `price` ต้องมีผลตอบแทนอย่างน้อย 252 วัน ไม่เช่นนั้นได้ `INSUFFICIENT_DATA` พร้อม `days` และ `days_required` ส่วน `target_price` ที่เท่ากับราคาปิดล่าสุดได้ `422 VALIDATION` (`same_as_the_price_now`) เพราะถึงเป้าแล้ว ถ้าราคามาเท่ากันระหว่างรอคิว งานจบด้วย `VALIDATION`
+- **อ่านผล** ด้วย `GET /montecarlo/{id}` โดย `id` คือ `job_id` ยังไม่เสร็จ ไม่มี หรือเป็นของคนอื่นได้ `404` ผลที่ `qts purge` ล้างแล้วได้ `200` โดย `result` เป็น `null` และ `notes.result.empty` เป็น `PURGED`
+
 ### 4.4 `POST /tradecheck` (multipart)
 
 | ฟิลด์ | ค่า |
@@ -302,12 +315,17 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 | **`file`** | CSV ตาม 07 ข้อ 10.1 |
 | **`format`** | `trades` หรือ `equity` |
 | `columns` | JSON จับคู่ชื่อมาตรฐานกับชื่อในไฟล์ ไม่ส่งแปลว่าชื่อตรงแล้ว |
-| `initial_capital` | > 0 บังคับเมื่อ `format = trades` |
-| **`n_tried`** | จำนวนกลยุทธ์หรือบัญชีที่ลองรวมอันนี้ จำนวนเต็ม ≥ 1 |
+| `initial_capital` | > 0 บังคับเมื่อ `format = trades` และส่งกับ `equity` ไม่ได้ |
+| **`n_tried`** | จำนวนกลยุทธ์หรือบัญชีที่ลองรวมอันนี้ จำนวนเต็ม ≥ 1 ไม่เกิน 2^53 − 1 |
 | `extra_cost_bps` | ค่าธรรมเนียมที่ยังไม่รวม ต่อขา 0–500 เริ่มต้น 0 ใช้กับ `trades` เท่านั้น หักจากทุกไม้ก่อนตอบทุกคำถาม (07 ข้อ 10.2) |
 | `drawdown_level`, `seed` | เหมือน `bootstrap` |
 
 จำนวนรอบ bootstrap คงที่ 2,000 เพราะต้องตอบทันที ไม่มีฟิลด์ `rf` หรือสกุลเงิน เพราะใช้ผลตอบแทนดิบ (06 ข้อ 3)
+
+- **ไม่เก็บอะไร:** ไฟล์อยู่ในหน่วยความจำเท่านั้น ไม่เขียนลงดิสก์แม้ชั่วคราว ไม่ใช้ฐานข้อมูล และค่าในไฟล์ ชื่อไฟล์ และชื่อคอลัมน์ในไฟล์ไม่อยู่ใน error หรือ log
+- **ขนาด:** ไฟล์เกิน 2,000,000 ไบต์ได้ `413 FILE_TOO_LARGE` พร้อม `max_bytes` หยุดรับทันทีที่คำขอทั้งก้อนเกิน 2,000,000 + 65,536 ไบต์ แม้ไม่มี `Content-Length` หรือค่านั้นไม่จริง ส่งได้ 1 ไฟล์และแต่ละฟิลด์ครั้งเดียว ฟิลด์อื่นค่าละไม่เกิน 4,096 ไบต์
+- **ไฟล์ผิด:** `400 CSV_INVALID` โดย `details` มี `problems` ไม่เกิน 100 รายการ แต่ละรายการมี `code`, `row` และ `column` (ชื่อมาตรฐาน) และ `count` คือจำนวนทั้งหมด
+- **สิทธิ์:** เดโมต้องมี `X-Demo-Session` และ `hosted` ปิดด้วย `401` จนกว่ามีใบผ่านผู้เยี่ยมชม เหมือน POST อื่น (ข้อ 1)
 
 ### 4.5 เฟส 2
 
@@ -443,7 +461,7 @@ POST /api/v1/backtests
 |---|---|---|
 | อ่านทั่วไป | 60/นาทีต่อ `X-Demo-Session` และรวมทุกคน 300/นาที | 300/นาที |
 | สร้างงาน | 5/นาที, 30/วันต่อ `vid` | 30/นาที |
-| Trade Check | 5/นาทีต่อ `vid` | 30/นาที |
+| Trade Check | 5/นาทีต่อ `vid` (`local` ต่อ `X-Demo-Session`) | 30/นาที |
 | AI | 2 คำถาม/นาที และโควตารายวันตาม 08 ข้อ 3 | 5 คำถาม/นาที และโควตารายวัน |
 
 ตัวนับต่อนาทีอยู่ในหน่วยความจำ รีเซ็ตเมื่อ server เริ่มใหม่ ยอมรับได้เพราะมี instance เดียว ไม่ใช้ IP ที่ API เห็น เพราะปลอมได้ (08 ข้อ 4) **ตัวนับรายวันของงานและ AI ต้องอยู่ในฐานข้อมูล** เพราะ Render หลับแล้วตัวนับในหน่วยความจำจะหาย

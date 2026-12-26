@@ -3,8 +3,8 @@
 The database first, in one transaction. Then the files, the trial database, and a VACUUM, because
 a deleted row stays on the disk until then. At the end everything is counted again.
 
-No job of the API runs meanwhile. One that has read the prices before would store its daily values
-after all of them were deleted.
+No job of the API runs meanwhile, and no command of `qts` that stores a result. One that has read
+the prices before would store its daily values after all of them were deleted.
 """
 
 import json
@@ -31,7 +31,7 @@ MANIFEST = "manifest.json"
 IGNORED = frozenset({".DS_Store", ".gitkeep"})
 WAIT = "30s"  # for a lock of another program, before VACUUM gives up
 JOB_SECONDS = 60
-"""For the job that the API does now. Without its end, nothing is deleted."""
+"""For the job that the API or `qts` does now. Without its end, nothing is deleted."""
 
 type Say = Callable[[str], None]
 
@@ -65,7 +65,13 @@ EMPTIED = {
         "(t.equity IS NOT NULL OR t.purged_at IS NULL)",
         "equity = NULL, purged_at = coalesce(purged_at, now())",
     ),
-    "jobs": ("t.scope = 'demo'", "t.result IS NOT NULL", "result = NULL"),
+    # The target of a simulation of prices is a price too. A job has it from the start, so it
+    # goes in every status. One that still waits then ends without a result.
+    "jobs": (
+        "t.scope = 'demo'",
+        "(t.result IS NOT NULL OR jsonb_exists(t.request, 'target_price'))",
+        "result = NULL, request = request - 'target_price'",
+    ),
 }
 """Rows that others refer to: the demo rows, what is still to do, and how to empty them."""
 
@@ -144,12 +150,12 @@ def purge(
         say("nothing was deleted")
         return EXIT_CODES[FAILED]
 
-    say(f"if the API does a job now, this waits for its end, at most {JOB_SECONDS} seconds")
+    say(f"if a job runs now, this waits for its end, at most {JOB_SECONDS} seconds")
     with no_worker(engine, JOB_SECONDS) as free:
         if not free:
             raise JobError(
-                "nothing was deleted, because a job of the API still runs. "
-                "Cancel it or stop `make dev`, and run this again"
+                "nothing was deleted, because a job still runs. Cancel it, or stop `make dev` or "
+                "the other `qts` command, and run this again"
             )
         problems = []
         delete(connection, source)

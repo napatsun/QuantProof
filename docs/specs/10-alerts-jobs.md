@@ -185,8 +185,8 @@ qts trial names                          # Alpaca ตอบอย่างไร
 qts trial drop                           # ลบฐานข้อมูลทดลอง
 qts alerts evaluate --market US [--dry-run]
 qts pairs scan --universe SP500
-qts backtest run config.yaml
-qts audit run <run_id> --paths 10000
+qts backtest run config.json [--demo] [--yes]             # ฟิลด์เดียวกับ POST /backtests หรือส่งด้วย --json '{…}'
+qts audit run <run_id> [--paths 10000] [--seed 42] [--demo] [--yes]
 qts demo build --seed 42 [--if-needed]
 qts daily [--scheduled]                  # ทุกขั้นที่ถึงกำหนด (ข้อ 5)
 qts weekly [--scheduled]
@@ -194,7 +194,7 @@ qts status                               # แต่ละแหล่งสำ�
 qts schedule update [--branch <ชื่อ>]     # โค้ดของตัวตั้งเวลา (ข้อ 5.1)
 qts schedule copy-env|database|install|uninstall [--all]
 qts calibration run [--processes 4] [--out data/calibration]   # 12 ข้อ 4
-qts mc run --kind bootstrap --run <run_id> --paths 10000
+qts mc run --kind bootstrap --json '{"run_id": "…"}' [--demo] [--yes] [--processes 4]
 qts forward record --market US
 qts snapshot <family_id>
 qts research run --data synthetic|real   # real เฉพาะ local (01 F-22)
@@ -204,6 +204,24 @@ qts purge --source alpaca [--dry-run] [--yes]  # ลบข้อมูลขอ�
 qts backup --out backups/          # เข้ารหัสด้วย BACKUP_PASSPHRASE
 qts restore backups/<file>
 ```
+
+**`qts backtest`, `qts audit` และ `qts mc`** ใช้โค้ดของ API แต่ไม่มีเพดานใน 02 ข้อ 6 ผลเป็น JSON ที่ stdout ข้อความอื่นอยู่ที่ stderr
+
+| คำสั่ง | อ่าน | เขียน |
+|---|---|---|
+| `qts backtest run` ไม่มี `family_id` | จริง หรือเดโมด้วย `--demo` | ไม่เขียน พิมพ์ว่าไม่ได้นับ trial ไม่มี `run_id` และใช้กับ `qts audit` ไม่ได้ |
+| `qts backtest run` มี `family_id` | จริง | run และ trial |
+| `qts audit run` | จริง | รายงาน |
+| `qts mc run` | จริง หรือเดโมด้วย `--demo` | ไม่เขียน |
+| `qts audit run` หรือ `qts mc run` กับ run ของเดโม ใส่ `--demo` | เดโม | ไม่เขียน |
+
+- **คำขอเป็น JSON** ไฟล์หรือ `--json` ฟิลด์เดียวกับ body ของ API (05 ข้อ 4) ใช้ `symbol` แทน `instrument_id` ได้ ไม่ใช้ YAML เพราะต้องเพิ่ม dependency และตีความชนิดของค่าเอง
+- **ก่อนเขียน** ต้องยืนยันว่าเป็นฐานหลักตามข้อ 5.1 (container, volume, ชื่อฐาน, ตัวระบุของ Postgres และเวอร์ชันของตาราง) ไม่ตรงแล้วไม่เริ่ม
+- **คำสั่งที่เขียน** ใช้ตัวเขียนเดียวกับ API มีแถวใน `jobs` ที่ `id` ตรงกับ run หรือรายงานพร้อม `sources` ครบ บันทึกใน transaction เดียว ถูกตัดกลางทางแล้วไม่เหลือ run, trial หรือรายงาน และถือ lock ของ worker ตาม 02 ข้อ 7
+- **คำสั่งที่ไม่เขียน** ไม่ถือ lock และปิดการเชื่อมต่อหลังอ่านราคา `qts purge` จึงไม่ต้องรอ
+- **ข้อมูลจริง** ใช้ได้เฉพาะ `RUN_MODE=local` และพิมพ์คำเตือนห้ามเผยแพร่หรือส่งให้ AI ทุกครั้งที่ stderr
+- **เวลา:** บอกเวลาโดยประมาณก่อนเริ่ม เกิน 10 นาทีต้องพิมพ์ `yes` หรือใส่ `--yes` `synthetic` ใช้หลาย process ได้ด้วย `--processes` ผลไม่ขึ้นกับจำนวน process
+- **Ctrl+C** หรือสัญญาณปิดหยุดทันที ปิด process ลูกครบ และคืน exit code `130`
 
 ## 7. Forward test (F-23)
 - owner เลือก run ที่ต้องการติดตาม (`forward_tracks`) เฉพาะ `asset_class = 'equity'` ของตลาด US (TH พัก)

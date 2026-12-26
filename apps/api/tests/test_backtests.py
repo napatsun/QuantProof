@@ -368,20 +368,20 @@ def test_the_limits(
     one, instrument, days = family(visitor), item(visitor), price_days(mixed_database)
     grid = {"fast": list(range(5, 50)), "slow": list(range(60, 120))}
     body = request(one, instrument, grid=grid)
-    found = error(visitor, "POST", "/backtests", 422, body)
-    assert found == ("LIMIT_EXCEEDED", {"max_configs": 2000})
+    code, details = error(visitor, "POST", "/backtests", 422, body)
+    assert (code, details.pop("command")[-7:]) == ("LIMIT_EXCEEDED", " --demo")
+    assert details == {"max_configs": 2000}
     monkeypatch.setenv("RUN_MODE", "hosted")
     body = request(one, instrument, grid={"fast": list(range(5, 16)), "slow": list(range(60, 70))})
     path = "/backtests/preview"
-    assert error(visitor, "POST", path, 422, body) == ("LIMIT_EXCEEDED", {"max_configs": 100})
+    assert error(visitor, "POST", path, 422, body)[1]["max_configs"] == 100
     # The limit is about the days with a price, after the adjustment.
     body = request(one, instrument, start=days[-1260], end="2999-01-01")
     assert ask(visitor, "POST", path, 200, body)
     body = request(one, instrument, start=days[-1261], end=days[-1])
-    assert error(visitor, "POST", path, 422, body) == (
-        "LIMIT_EXCEEDED",
-        {"days": 1261, "max_days": 1260},
-    )
+    code, details = error(visitor, "POST", path, 422, body)
+    assert "qts backtest run" in details.pop("command")
+    assert (code, details) == ("LIMIT_EXCEEDED", {"days": 1261, "max_days": 1260})
 
 
 # --- the other fields

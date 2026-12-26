@@ -163,6 +163,10 @@ def show_run(reader: Reader, run_id: UUID) -> Envelope[RunDetail]:
     run = research.run(reader, run_id)
     if run is None:
         raise ApiError(NOT_FOUND)
+    return answer(reader, run)
+
+
+def answer(reader: Reader, run: Run) -> Envelope[RunDetail]:
     (instrument,) = reader.all(INSTRUMENTS, ids=run.instrument_ids)
     values = {name: run.metrics[name] for name in Metrics.model_fields}
     configs = [ConfigResult(**one) for one in run.metrics["configs"]]

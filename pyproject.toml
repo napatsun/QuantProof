@@ -8,7 +8,7 @@ requires-python = ">=3.15"
 dependencies = [
     "httpx2>=2.18.1",
     "quanttouchstone",
-    "quanttouchstone-api", # only app.db, checked by import-linter
+    "quanttouchstone-api", # app.db, and more only for one file: checked by import-linter
 ]
 
 [project.scripts]
@@ -144,12 +144,22 @@ type = "forbidden"
 source_modules = ["quanttouchstone.montecarlo"]
 forbidden_modules = ["quanttouchstone.audit"]
 
+# `qts backtest`, `audit` and `mc` must give the same results as the API, so their one file uses the
+# services of the API too.
 [[tool.importlinter.contracts]]
-name = "pipelines may use app.db and no other part of the API"
+name = "pipelines may use app.db and, only in pipelines.research, the services of the API"
 type = "forbidden"
 source_modules = ["pipelines"]
 forbidden_modules = ["app"]
-ignored_imports = ["pipelines.** -> app.db", "pipelines.** -> app.db.**"]
+ignored_imports = [
+    "pipelines.** -> app.db",
+    "pipelines.** -> app.db.**",
+    "pipelines.research -> app.errors",
+    "pipelines.research -> app.schemas",
+    "pipelines.research -> app.services",
+    "pipelines.research -> app.services.*",
+    "pipelines.research -> app.worker",
+]
 unmatched_ignored_imports_alerting = "none"
 
 # `exhaustive`: a new module of the API must be added here, so it cannot escape the rule.

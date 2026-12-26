@@ -21,6 +21,12 @@ BACKTEST, FAMILY = "backtest", "family"
 AUDIT = "audit"
 WALK_FORWARD: Final = "walk_forward"
 SENSITIVITY: Final = "sensitivity"
+BOOTSTRAP: Final = "bootstrap"
+PERMUTATION: Final = "permutation"
+COST_STRESS: Final = "cost_stress"
+SYNTHETIC: Final = "synthetic"
+PRICE: Final = "price"
+MONTE_CARLO = (BOOTSTRAP, PERMUTATION, COST_STRESS, SYNTHETIC, PRICE)
 MAX_QUEUED = 5
 """Jobs that wait, of all callers together. The one that runs is not counted."""
 DEMO_HOURS = timedelta(hours=24)
@@ -62,7 +68,8 @@ class AuditResult:
 
 @dataclass(frozen=True)
 class CheckResult:
-    """A walk-forward or a sensitivity. It has no table, so it stays in its job for everybody."""
+    """Of a walk-forward, a sensitivity or a Monte Carlo. It has no table, so it stays in its job
+    for everybody."""
 
     content: Mapping[str, Any]
     sources: tuple[str, ...]
@@ -80,11 +87,11 @@ class Writer(Protocol):
     def set_external_trials(self, family_id: UUID, total: int) -> None: ...
 
     def add_job(
-        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+        self, family_id: UUID | None, kind: str, request: Mapping[str, Any], sources: Iterable[str]
     ) -> tuple[UUID, float]:
         """The id of the job, and about how many seconds of work are before it.
 
-        `request` has its own `seconds`.
+        `request` has its own `seconds`. A simulation of prices has no family.
         """
 
     def cancel(self, job_id: UUID) -> bool:
@@ -121,12 +128,14 @@ class DemoWriter:
             self._update(connection, family_id, {"request": {**request, "external_trials": total}})
 
     def add_job(
-        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+        self, family_id: UUID | None, kind: str, request: Mapping[str, Any], sources: Iterable[str]
     ) -> tuple[UUID, float]:
         job_id = uuid4()
         with self._engine.begin() as connection:
-            # Everything of a family ends together with it.
-            _, expires_at = self._family(connection, family_id)
+            if family_id is None:
+                expires_at = _now(connection) + DEMO_HOURS
+            else:  # everything of a family ends together with it
+                _, expires_at = self._family(connection, family_id)
             row = self._row(job_id, kind, request, expires_at)
             return job_id, _enqueue(connection, {**row, "sources": sorted(sources)})
 
@@ -220,22 +229,45 @@ class OwnerWriter:
             update(connection, "strategy_families", values, "id = %(id)s", id=family_id)
 
     def add_job(
-        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+        self, family_id: UUID | None, kind: str, request: Mapping[str, Any], sources: Iterable[str]
     ) -> tuple[UUID, float]:
         job_id = uuid4()
-        row = {
+        with self._engine.begin() as connection:
+            self._need_open(connection, family_id)
+            row = self._row(job_id, kind, request, sources)
+            return job_id, _enqueue(connection, {**row, "status": "queued"})
+
+    def start_job(
+        self, family_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+    ) -> UUID:
+        """For `qts`, which does the job itself and at once.
+
+        The caller holds the lock of the worker, so no other job runs. If the computer loses its
+        power, the next one who takes the lock finds this row and ends it, like every other.
+        """
+        job_id = uuid4()
+        with self._engine.begin() as connection:
+            self._need_open(connection, family_id)
+            row = self._row(job_id, kind, request, sources)
+            insert(connection, "jobs", [{**row, "status": "running"}])
+        return job_id
+
+    def _row(
+        self, job_id: UUID, kind: str, request: Mapping[str, Any], sources: Iterable[str]
+    ) -> dict[str, Any]:
+        return {
             "id": job_id,
             "kind": kind,
             "scope": "owner",
-            "status": "queued",
             "request": dict(request),
             "sources": sorted(sources),
         }
-        with self._engine.begin() as connection:
+
+    def _need_open(self, connection: Connection, family_id: UUID | None) -> None:
+        if family_id is not None:
             _, is_hidden = self._family(connection, family_id)
             if is_hidden:
                 raise HiddenFamilyError
-            return job_id, _enqueue(connection, row)
 
     def cancel(self, job_id: UUID) -> bool:
         with self._engine.begin() as connection:

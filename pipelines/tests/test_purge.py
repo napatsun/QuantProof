@@ -231,6 +231,37 @@ def test_only_what_is_of_the_source_is_deleted(
     assert everything(full) == now
 
 
+@pytest.mark.parametrize(
+    "status", ["queued", "running", "succeeded", "failed", "cancelled", "interrupted"]
+)
+def test_the_target_of_a_simulation_goes_in_every_status(
+    full: Engine, run: Purge, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    """A price that the owner typed. Such a job has no result, or not yet."""
+    add = """
+        INSERT INTO jobs (kind, scope, status, request, sources, session_id) VALUES
+          ('price', 'owner', :status, '{"target_price": 1.5, "seed": 1}', '{alpaca}', NULL),
+          ('price', 'owner', :status, '{"target_price": 2.5, "seed": 2}', '{sec_edgar}', NULL),
+          ('price', 'demo', :status, '{"target_price": 3.5, "seed": 3}', '{synthetic}', 'x')
+    """
+    with full.begin() as connection:
+        connection.execute(text(add.replace(": ", r"\: ")), {"status": status})
+    assert run(full, "--dry-run") == 0
+    assert "jobs: 3 (emptied" in capsys.readouterr().out  # with AA and EE
+    assert run(full, "--yes") == 0
+    with full.connect() as connection:
+        rows = connection.execute(
+            text("SELECT request, status FROM jobs WHERE kind = 'price' ORDER BY request->'seed'")
+        ).all()
+    assert [row.request for row in rows] == [
+        {"seed": 1},
+        {"seed": 2, "target_price": 2.5},
+        {"seed": 3, "target_price": 3.5},
+    ]
+    cut_off = "interrupted" if status == "running" else status
+    assert {row.status for row in rows} == {cut_off}
+
+
 def test_the_demo_alone_does_not_change(demo_database: Engine, run: Purge) -> None:
     before = everything(demo_database)
     assert run(demo_database, "--yes") == 0

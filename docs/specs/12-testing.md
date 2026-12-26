@@ -260,6 +260,13 @@ seed 42, 1,250 วัน, 1,000 กลยุทธ์สุ่ม `Normal(0, 0.0
 - run ที่ purge แล้วและไม่มีราคาเหลือ: เปิดได้ `200`, `equity` เป็น `null` พร้อม `PURGED` และ `metrics` ไม่มีชุดรายวัน
 - `Reader` ปฏิเสธตัวอักษรที่ไม่ใช่ ASCII นอกข้อความ และฟังก์ชันที่อ่านตารางจากข้อความ
 - preflight ของ POST, PUT และ DELETE ผ่านเฉพาะ `WEB_ORIGIN`
+- Monte Carlo ทั้ง 5 ชนิดไม่เปลี่ยน `N` และเปลี่ยนจำนวนแถวเฉพาะ `jobs`, ยกเลิก `synthetic` ได้กลางตลาด และช่วงสั้นมากไม่ทำให้ล้มเหลวหรือมีค่าว่างที่ไม่มีเหตุผล
+- `qts purge` เอา `target_price` ออกจากงานทุกสถานะและนับใน `--dry-run`, งาน `price` ที่รอคิวจบด้วย `INSUFFICIENT_DATA` แม้มีราคาใหม่แล้ว
+- คำสั่งใน `LIMIT_EXCEEDED` รันได้จริงใน shell รวม symbol ที่มีอักขระพิเศษของ shell และของเดโมไม่เปลี่ยนจำนวนแถวของตารางใด
+- `qts backtest run` ที่มี `family_id` ได้แถวใน `jobs`, `backtest_runs` และ `trials` เหมือนที่ worker เขียน, ถูก Ctrl+C, `SIGTERM`, ยกเลิกผ่าน API หรือ error แล้วไม่เหลืออะไรและคืน lock, ฐานที่ไม่ได้ยืนยันแล้วไม่เขียน
+- `qts purge` รอคำสั่งที่เขียน แต่ไม่รอคำสั่งที่ไม่เขียน และ process ลูกหายหมดหลัง Ctrl+C, `SIGTERM` และ `SIGKILL`
+- Trade Check: ใส่ค่าลับในไฟล์ ชื่อไฟล์ ชื่อคอลัมน์ และชื่อฟิลด์แล้วไม่พบใน response, log, ฐานข้อมูล หรือดิสก์ และหยุดรับเมื่อเกินเพดานแม้ไม่มี `Content-Length`
+- import-linter ไม่ผ่านถ้าไฟล์ใน `pipelines` นอกจาก `research.py` ใช้ `app.services`
 
 ### ตัวตรวจตัวเลขของ AI
 ผล tool: `DM01` RSI14 65.2, `DM02` RSI14 41.7

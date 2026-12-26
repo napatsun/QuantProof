@@ -6,6 +6,7 @@ The preview and the real run use the same code up to the point where one of them
 import json
 import math
 import os
+import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -32,7 +33,7 @@ from quanttouchstone.backtest.configs import (
     parameter_grid,
 )
 from quanttouchstone.backtest.strategies import STRATEGIES, ParameterError
-from quanttouchstone.backtest.trials import Plan, TrialLedger, plan_trials
+from quanttouchstone.backtest.trials import MemoryLedger, Plan, TrialLedger, plan_trials
 from quanttouchstone.backtest.validation import WARM_UP_DAYS, Market, window_hash
 
 from app.db import research
@@ -60,6 +61,7 @@ from app.errors import (
 from app.schemas import Envelope, Meta, Model, WarningItem
 from app.services import families
 from app.services.answers import freshness, meta, sources_of
+from app.services.commands import command, json_words
 from app.services.inputs import used_sources, without_data
 from app.startup import HIGHEST_RATE, LOWEST_RATE, is_hosted, thai_rate
 
@@ -71,19 +73,32 @@ SECONDS_PER_CONFIG = 0.006  # measured on 1,260 days, with some reserve
 
 @dataclass(frozen=True)
 class Limits:
-    """Spec 02, section 6."""
+    """Spec 02, section 6. Above them, the answer has the command that has no limits."""
 
     configs: int
     days: int
+    paths: int
+    markets: int
+    seconds: float
+    """Of one simulation. The queue has one worker, so everybody waits for it."""
 
 
-LOCAL, HOSTED = Limits(MAX_GRID, 2520), Limits(100, 1260)
+LOCAL = Limits(MAX_GRID, 2520, 10_000, 200, 600)
+HOSTED = Limits(100, 1260, 2000, 20, 600)
+NO_LIMITS = Limits(sys.maxsize, sys.maxsize, sys.maxsize, sys.maxsize, math.inf)
+"""For `qts` on the computer of the owner."""
+
+
+def limits_here() -> Limits:
+    return HOSTED if is_hosted() else LOCAL
 
 
 # --- the form of a request
 
 Number = StrictInt | StrictFloat
-Values = Annotated[list[Number], Field(min_length=1, max_length=MAX_GRID)]
+Values = Annotated[list[Number], Field(min_length=1)]
+FewerValues = Annotated[list[Number], Field(min_length=1, max_length=MAX_GRID)]
+GRID = "More values for each parameter. Every combination is run and counted"
 
 
 class CostsInput(Model):
@@ -104,16 +119,15 @@ class YearlyRate(Model):
 Rate = SeriesRate | YearlyRate
 
 
-class BacktestRequest(Model):
-    family_id: UUID
+class BacktestFields(Model):
+    """Everything but the family. `qts backtest run` works without one."""
+
     strategy: str = Field(
         pattern=f"^({'|'.join(STRATEGIES)})$", description="A `code` of /strategies"
     )
     instrument_id: int = Field(ge=1, le=2**31 - 1, strict=True)
     params: dict[str, Number]
-    grid: dict[str, Values] | None = Field(
-        None, description="More values for each parameter. Every combination is run and counted"
-    )
+    grid: dict[str, Values] | None = Field(None, description=GRID)
     start: date | None = Field(
         None,
         description="With `end`. Without both: the days of the last run of this instrument in the "
@@ -136,6 +150,11 @@ class BacktestRequest(Model):
         return self
 
 
+class BacktestRequest(BacktestFields):
+    family_id: UUID
+    grid: dict[str, FewerValues] | None = Field(None, description=GRID)
+
+
 # --- what it means
 
 type RateSource = Literal["request", "env", "series", "demo"]
@@ -145,7 +164,8 @@ type RateSource = Literal["request", "env", "series", "demo"]
 class Resolved:
     """A request with every default filled in and every value checked."""
 
-    family: research.Family
+    family: research.Family | None
+    """None: only in `qts`, and then nothing is counted or stored."""
     instrument: Row
     market: Market
     strategy: str
@@ -178,9 +198,11 @@ INSTRUMENT = """
 """
 
 
-def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
-    family = families.find(reader, asked.family_id)
-    if family.is_hidden:
+def resolve(
+    reader: Reader, asked: BacktestFields, family_id: UUID | None, limits: Limits
+) -> Resolved:
+    family = families.find(reader, family_id) if family_id else None
+    if family and family.is_hidden:
         raise ApiError(CONFLICT, {"reason": "family_is_hidden"})
     instrument = reader.first(INSTRUMENT, id=asked.instrument_id)
     if instrument is None:
@@ -188,14 +210,20 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
     if instrument["symbol"] in CLOSE_ONLY or instrument["asset_class"] in ("index", "fx"):
         raise invalid(("body.instrument_id", "has_no_open_price"))  # spec 03, section 10
 
-    limits = HOSTED if is_hosted() else LOCAL
-    grid = _grid(asked, limits)
-    rate, rate_source = _rate(reader.is_demo, instrument["currency"], asked.rf)
+    _check_params(asked)
+    rate, rate_source = rate_of(reader.is_demo, instrument["currency"], asked.rf)
     market = read_market(reader, asked.instrument_id)
     days = [day.date() for day in market.prices.index]
-    last = research.last_run(reader, family.id, asked.instrument_id)
+    last = research.last_run(reader, family.id, asked.instrument_id) if family else None
     before = _window(last) if last else None
-    (start, end), adjusted = _days(asked, before, days, limits)
+    (start, end), adjusted = _days(asked, before, days)
+    # Only now are the days known, and the command has to name them.
+    offline = _command(reader, asked, family, instrument["symbol"], start, end)
+    count = bisect_right(days, end) - bisect_left(days, start)
+    if count > limits.days:
+        details = {"days": count, "max_days": limits.days, "command": offline}
+        raise ApiError(LIMIT_EXCEEDED, details)
+    grid = _grid(asked, limits, offline)
 
     warnings = [*adjusted]
     if before and asked.start and before != (start, end):
@@ -203,7 +231,8 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
         warnings.append(warning("WINDOW_MISMATCH", **args))
     if grid.dropped:
         warnings.append(warning("CONFIGS_DROPPED", configs=grid.dropped))
-    warnings += about_the_family(reader, family, asked.strategy, [asked.instrument_id])
+    if family:
+        warnings += about_the_family(reader, family, asked.strategy, [asked.instrument_id])
 
     costs = _costs(asked, instrument)
     configs: tuple[Config, ...] = ()
@@ -223,7 +252,7 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
             window_hash(base, market)  # also looks if each day has a rate
         except BacktestError as error:
             raise ApiError(error.code, {"series": RATE_SERIES}) from None
-    ledger = research.ledger(reader, family)
+    ledger = research.ledger(reader, family) if family else MemoryLedger()
     plan = plan_trials(ledger, configs)
     if missing := without_data(plan.from_sensitivity, {market.instrument_id: market}):
         raise ApiError(INSUFFICIENT_DATA, {"symbols": missing})
@@ -247,7 +276,7 @@ def resolve(reader: Reader, asked: BacktestRequest) -> Resolved:
         seed=asked.seed,
         configs=configs,
         plan=plan,
-        counted_runs=_counted_runs(reader, family, ledger, plan),
+        counted_runs=_counted_runs(reader, family, ledger, plan) if family else (),
         warnings=tuple(warnings),
         sources=used_sources(reader, instrument["id"], first, end, with_series=rate == RATE_SERIES),
     )
@@ -320,10 +349,9 @@ def _window(run: research.Run) -> tuple[date, date]:
 
 
 def _days(
-    asked: BacktestRequest,
+    asked: BacktestFields,
     before: tuple[date, date] | None,
     days: Sequence[date],
-    limits: Limits,
 ) -> tuple[tuple[date, date], list[WarningItem]]:
     """The first and the last day with a price, so the same prices are always the same config.
 
@@ -339,8 +367,6 @@ def _days(
     used = days[bisect_left(days, wanted[0]) : bisect_right(days, wanted[1])]
     if len(used) < 2:
         raise ApiError(INSUFFICIENT_DATA, {"days": len(used), "days_required": 2})
-    if len(used) > limits.days:
-        raise ApiError(LIMIT_EXCEEDED, {"days": len(used), "max_days": limits.days})
     window = used[0], used[-1]
     if window == wanted:
         return window, []
@@ -348,7 +374,29 @@ def _days(
     return window, [warning("WINDOW_ADJUSTED", **args)]
 
 
-def _grid(asked: BacktestRequest, limits: Limits) -> Grid:
+def _command(
+    reader: Reader,
+    asked: BacktestFields,
+    family: research.Family | None,
+    symbol: str,
+    start: date,
+    end: date,
+) -> str:
+    """The same run without limits, on the days that this one would have.
+
+    The demo is made again on every computer, with other ids, so there it goes by the symbol.
+    """
+    body = asked.model_dump(mode="json", exclude_none=True, exclude={"family_id"})
+    body |= {"start": start.isoformat(), "end": end.isoformat()}
+    if reader.is_demo:
+        del body["instrument_id"]
+        body["symbol"] = symbol
+    elif family:
+        body["family_id"] = str(family.id)
+    return command("backtest", "run", *json_words(body), is_demo=reader.is_demo)
+
+
+def _check_params(asked: BacktestFields) -> None:
     strategy = STRATEGIES[asked.strategy]
     known = {parameter.name: parameter for parameter in strategy.parameters}
     problems = [(f"body.params.{name}", "missing") for name in known if name not in asked.params]
@@ -368,15 +416,19 @@ def _grid(asked: BacktestRequest, limits: Limits) -> Grid:
                 problems.append((f"body.params.{small}", f"not_less_than_{large}"))
     if problems:
         raise invalid(*problems)
+
+
+def _grid(asked: BacktestFields, limits: Limits, offline: str) -> Grid:
     try:
         return parameter_grid(asked.strategy, asked.params, asked.grid, limit=limits.configs)
     except ParameterError:
         raise invalid(("body.params", "not_accepted")) from None
     except BacktestError:
-        raise ApiError(LIMIT_EXCEEDED, {"max_configs": limits.configs}) from None
+        details = {"max_configs": limits.configs, "command": offline}
+        raise ApiError(LIMIT_EXCEEDED, details) from None
 
 
-def _costs(asked: BacktestRequest, instrument: Row) -> Costs:
+def _costs(asked: BacktestFields, instrument: Row) -> Costs:
     if asked.costs:
         return Costs(asked.costs.commission_bps, asked.costs.slippage_bps)
     if instrument["asset_class"] == "crypto":
@@ -384,7 +436,7 @@ def _costs(asked: BacktestRequest, instrument: Row) -> Costs:
     return THAI_COSTS if instrument["market"] == "TH" else US_COSTS
 
 
-def _rate(
+def rate_of(
     is_demo: bool, currency: str, asked: Rate | None
 ) -> tuple[float | str | None, RateSource | None]:
     if isinstance(asked, YearlyRate):
@@ -415,7 +467,7 @@ def dividend_gaps(reader: Reader, instrument: Row, first: date, last: date) -> l
     return [warning("DIVIDEND_GAP", symbol=instrument["symbol"], **row) for row in rows]
 
 
-def _meta(reader: Reader, resolved: Resolved, now: datetime) -> Meta:
+def meta_of(reader: Reader, resolved: Resolved, now: datetime) -> Meta:
     newest = resolved.market.prices.index[-1].date()
     return meta(
         reader.is_demo,
@@ -454,7 +506,7 @@ class Preview(Model):
 
 def preview(reader: Reader, asked: BacktestRequest, now: datetime) -> Envelope[Preview]:
     """Writes nothing."""
-    found = resolve(reader, asked)
+    found = resolve(reader, asked, asked.family_id, limits_here())
     plan, known = found.plan, found.rate is not None
     data = Preview(
         start=found.start,
@@ -471,7 +523,7 @@ def preview(reader: Reader, asked: BacktestRequest, now: datetime) -> Envelope[P
         trials_from_sensitivity=len(plan.from_sensitivity) if known else None,
         blocking=[] if known else [RF_REQUIRED],
     )
-    return Envelope(data=data, meta=_meta(reader, found, now))
+    return Envelope(data=data, meta=meta_of(reader, found, now))
 
 
 def shown_rate(content: Mapping[str, Any]) -> Rate:
@@ -489,13 +541,42 @@ class Queued(Model):
 def submit(
     reader: Reader, writer: Writer, asked: BacktestRequest, now: datetime
 ) -> Envelope[Queued]:
-    found = resolve(reader, asked)
+    found = resolve(reader, asked, asked.family_id, limits_here())
+    return enqueue(writer, prepare(reader, found, asked, now))
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A job that was checked and can start: in the queue, or in `qts` at once."""
+
+    kind: str
+    family_id: UUID | None
+    """The job ends together with it. A simulation of prices has none."""
+    content: dict[str, Any]
+    """With `seconds`, the time that it needs."""
+    sources: Sequence[str]
+    about: Meta
+
+    @property
+    def request(self) -> dict[str, Any]:
+        """For `jobs.request`.
+
+        `qts purge` keeps it, so the days of a gap, which are of the source, stay out. The result
+        looks for them again.
+        """
+        warnings = [
+            one.model_dump(mode="json") for one in self.about.warnings if one.code != "DIVIDEND_GAP"
+        ]
+        return {**self.content, "warnings": warnings}
+
+
+def prepare(reader: Reader, found: Resolved, asked: BacktestFields, now: datetime) -> Prepared:
     if found.rate is None:
         raise ApiError(RF_REQUIRED, {"currency": found.market.currency})
     first = json.loads(found.configs[0].json)
     # Every default is written down, so the job does what the answer of now says.
     request = {
-        "family_id": str(found.family.id),
+        "family_id": str(found.family.id) if found.family else None,
         "strategy": found.strategy,
         "instrument_id": found.market.instrument_id,
         "params": found.params,
@@ -505,37 +586,26 @@ def submit(
         "counted_runs": [str(run_id) for run_id in found.counted_runs],
         "seconds": (len(found.configs) + len(found.plan.from_sensitivity)) * SECONDS_PER_CONFIG,
     }
-    return enqueue(
-        writer,
-        found.family.id,
+    return Prepared(
         BACKTEST,
+        found.family.id if found.family else None,
         request,
         found.sources,
-        _meta(reader, found, now),
+        meta_of(reader, found, now),
     )
 
 
-def enqueue(
-    writer: Writer,
-    family_id: UUID,
-    kind: str,
-    request: dict[str, Any],
-    sources: Sequence[str],
-    about: Meta,
-) -> Envelope[Queued]:
-    # `qts purge` keeps the request, so the days of a gap, which are of the source, stay out. The
-    # result looks for them again.
-    kept = [one.model_dump(mode="json") for one in about.warnings if one.code != "DIVIDEND_GAP"]
+def enqueue(writer: Writer, job: Prepared) -> Envelope[Queued]:
     try:
-        job_id, before = writer.add_job(family_id, kind, {**request, "warnings": kept}, sources)
+        job_id, before = writer.add_job(job.family_id, job.kind, job.request, job.sources)
     except NoFamilyError:
         raise ApiError(NOT_FOUND) from None
     except HiddenFamilyError:
         raise ApiError(CONFLICT, {"reason": "family_is_hidden"}) from None
     except QueueFullError:
         raise ApiError(QUEUE_FULL) from None
-    seconds = math.ceil(round(before + request["seconds"], 6))
+    seconds = math.ceil(round(before + job.content["seconds"], 6))
     return Envelope(
         data=Queued(job_id=job_id, status="queued", estimated_seconds=max(1, seconds)),
-        meta=about,
+        meta=job.about,
     )

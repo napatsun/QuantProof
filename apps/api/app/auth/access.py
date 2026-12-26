@@ -16,7 +16,16 @@ from app.db.engine import get_engine
 from app.db.jobs import DemoWriter, OwnerWriter, Writer
 from app.db.read import Reader
 from app.errors import BAD_REQUEST, UNAUTHENTICATED, ApiError
-from app.limits import JOBS_DEMO, JOBS_OWNER, READ_DEMO, READ_DEMO_ALL, READ_OWNER, Limiter
+from app.limits import (
+    CHECKS_DEMO,
+    CHECKS_OWNER,
+    JOBS_DEMO,
+    JOBS_OWNER,
+    READ_DEMO,
+    READ_DEMO_ALL,
+    READ_OWNER,
+    Limiter,
+)
 from app.startup import is_hosted
 
 
@@ -92,18 +101,28 @@ def may_write(caller: CurrentCaller) -> None:
 
 
 def count_job(request: Request, caller: CurrentCaller) -> None:
+    _count_work(request, caller, "job", JOBS_DEMO, JOBS_OWNER)
+
+
+def count_check(request: Request, caller: CurrentCaller) -> None:
+    """Trade Check stores nothing, but it is work, so a visitor in `hosted` needs a ticket."""
+    _count_work(request, caller, "check", CHECKS_DEMO, CHECKS_OWNER)
+
+
+def _count_work(request: Request, caller: Caller, name: str, demo: int, owner: int) -> None:
     may_write(caller)
     limiter: Limiter = request.app.state.limiter
     if caller.is_demo:
-        limiter.use({f"job demo {caller.session}": JOBS_DEMO})
+        limiter.use({f"{name} demo {caller.session}": demo})
     else:
-        limiter.use({"job owner": JOBS_OWNER})
+        limiter.use({f"{name} owner": owner})
 
 
 # In addition to one of the two above.
 WITH_SESSION = Depends(need_session)
 WRITES = Depends(may_write)
 CREATES_JOB = Depends(count_job)
+CHECKS_TRADES = Depends(count_check)
 
 
 def current_time() -> datetime:

@@ -584,14 +584,17 @@ def test_the_limits_of_hosted(
         "data"
     ]
     path = f"/backtests/{done['id']}/audit"
-    limit = "LIMIT_EXCEEDED"
-    assert error(owner, "POST", path, 422, {"paths": 10_001}) == (limit, {"max_paths": 10_000})
-    monkeypatch.setenv("RUN_MODE", "hosted")
-    assert error(owner, "POST", path, 422, {"paths": 2001}) == (limit, {"max_paths": 2000})
+    limit, command = "LIMIT_EXCEEDED", "uv run --env-file .env qts audit run"
+    for mode, most in (("local", 10_000), ("hosted", 2000)):
+        monkeypatch.setenv("RUN_MODE", mode)
+        more = f"{command} {done['id']} --seed 42 --paths {most + 1}"
+        found = error(owner, "POST", path, 422, {"paths": most + 1})
+        assert found == (limit, {"max_paths": most, "command": more})
     days = long["metrics"]["n_obs"] + 1
     assert days > 1260
     for kind in (*CHECKS, "audit"):
         refused = error(owner, "POST", f"/backtests/{long['id']}/{kind}", 422)
+        assert refused[1].pop("command").startswith(f"{command} {long['id']}")
         assert refused == (limit, {"days": days, "max_days": 1260})
     size = audit(owner, done["id"], {})["data"]["config"]
     assert (size["rounds"], size["pbo_blocks"], size["g2_cuts"]) == (2000, 10, "sample")

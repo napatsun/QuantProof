@@ -21,7 +21,8 @@ class JobStatus(Model):
     progress: float = Field(description="From 0 to 1")
     resource_id: UUID | None = Field(
         description="For /backtests/{id} or /audits/{id}. After a walk-forward or a sensitivity: "
-        "the run, for /backtests/{id}/walk-forward or /sensitivity. Only after `succeeded`"
+        "the run, for /backtests/{id}/walk-forward or /sensitivity. After a Monte Carlo: for "
+        "/montecarlo/{id}. Only after `succeeded`"
     )
     error_code: str | None = Field(description="Only after `failed`")
     created_at: datetime
