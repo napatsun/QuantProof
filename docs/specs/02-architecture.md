@@ -86,6 +86,7 @@ quanttouchstone/
 ├── pipelines/
 │   ├── providers/           # adapter แหล่งข้อมูล
 │   ├── jobs/                # ingest, alerts, pair scan, purge
+│   ├── schedule/            # ตัวตั้งเวลาบน Mac และ qts status
 │   └── cli.py
 ├── config/llm.yaml          # ค่าสำเร็จรูปของผู้ให้บริการ AI และโควตา (ไม่มี key)
 ├── data/
@@ -216,4 +217,4 @@ quanttouchstone/
 ## 10. Observability
 - log เป็น JSON มี `request_id`, เส้นทาง, เวลา, สถานะ ห้ามมี header, เนื้อหาแชท, เนื้อหาแจ้งเตือน หรือที่อยู่อีเมล
 - `GET /healthz` ไม่แตะฐานข้อมูล, `GET /readyz` ตรวจฐานข้อมูล
-- งานตามเวลาทุกครั้งเขียน `ingest_runs` ล้มเหลวแล้วแจ้ง Discord
+- งานตามเวลาทุกครั้งเขียน `ingest_runs` ล้มเหลวแล้วแจ้งด้วยการแจ้งเตือนของ macOS (10 ข้อ 5.1) และแจ้ง Discord ตั้งแต่เฟส 3

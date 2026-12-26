@@ -348,6 +348,8 @@ def _say_left(files: Files, root: Path, say: Say) -> bool:
 def _say_by_hand(root: Path, source: str, say: Say) -> None:
     say("this command cannot delete these, do it yourself:")
     say(f"  - the key of {source}: on its website and in .env, or the data is read again")
+    say("  - the copy of that key for the timer: qts schedule uninstall, or copy-env again")
+    say("  - files in data/raw of the timer: ~/.local/share/quanttouchstone/app/data/raw")
     say("  - emails with details that were sent already")
     say("  - backups of this computer, for example Time Machine")
     backups = root / "backups"

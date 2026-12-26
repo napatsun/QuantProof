@@ -23,6 +23,11 @@ def finished_sessions(now: datetime) -> list[date]:
     return [day.date() for day in closes[closes + AFTER_CLOSE <= now].index]
 
 
+def sessions_until(day: date) -> list[date]:
+    """The sessions of New York since 2016 up to this day, the last one last."""
+    return [one.date() for one in _closes(day).index]
+
+
 def last_finished_day(now: datetime) -> date:
     """The last day in UTC that is over."""
     return (now.astimezone(UTC) - AFTER_MIDNIGHT).date() - timedelta(days=1)

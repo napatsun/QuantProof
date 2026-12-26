@@ -1,4 +1,4 @@
-"""`qts ingest ...` and `qts weekly` (spec 10, sections 5 and 6)."""
+"""`qts ingest ...`, `qts daily` and `qts weekly` (spec 10, sections 5 and 6)."""
 
 import argparse
 import os
@@ -10,10 +10,11 @@ from pathlib import Path
 
 from app.db.approvals import add_missing, read
 from app.db.engine import get_engine
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from pipelines.jobs import covers, names, shares, trial
 from pipelines.jobs import purge as purging
+from pipelines.jobs._days import finished_sessions
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import (
     ERRORS,
@@ -26,6 +27,9 @@ from pipelines.jobs._runs import (
     one_at_a_time,
     recorded,
 )
+from pipelines.jobs._sequence import Step, run_steps
+from pipelines.jobs.cleanup import delete_expired
+from pipelines.jobs.indicators import calculate_indicators
 from pipelines.jobs.official import ingest_fx, ingest_rates
 from pipelines.jobs.prices import ingest_btc, ingest_prices
 from pipelines.jobs.reference import BY_HAND, ingest_assets, ingest_reference, members_on
@@ -33,6 +37,7 @@ from pipelines.jobs.sec import count_waiting, ingest_sec, report
 from pipelines.jobs.valuations import calculate
 from pipelines.providers import usdthb
 from pipelines.providers._http import make_get
+from pipelines.providers.alpaca import NAME as ALPACA
 from pipelines.providers.alpaca import Alpaca
 from pipelines.providers.sec_edgar import (
     Files,
@@ -47,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "data/reference"
 SEC_CACHE = ROOT / "data/raw/sec_edgar"
 
-type Step = Callable[[Connection], int]
+type Work = Callable[[Connection], int]
 
 
 def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -64,8 +69,14 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
         ("fx", [ecb, fed], "USDTHB from the ECB, and from the Fed for the other days"),
     ):
         parts.add_parser(name, help=words).set_defaults(run=_runner(f"ingest {name}", steps))
-    weekly = commands.add_parser("weekly", help="reference and sec, once a week")
-    weekly.set_defaults(run=_runner("weekly", [reference, assets, approvals, sec_or_skip]))
+    for name, run, words in (
+        ("daily", run_daily, "everything that is new since the last time, from every source"),
+        ("weekly", run_weekly, "reference and sec, once a week"),
+    ):
+        command = commands.add_parser(name, help=words)
+        words = "for the timer: no symbol in the output, and a missing key of Alpaca is a failure"
+        command.add_argument("--scheduled", action="store_true", help=words)
+        command.set_defaults(run=run)
     for name, step, words in (
         ("prices", prices, "stocks, funds, dividends and splits from Alpaca, needs its key"),
         ("btc", btc, "BTC/USD from Alpaca, needs its key"),
@@ -223,8 +234,8 @@ def _with_retry(
     return _runner(name, [lambda connection: step(connection, details, retry)])(arguments)
 
 
-def _runner(name: str, steps: Sequence[Step]) -> Callable[[argparse.Namespace], int]:
-    reads_sec = sec in steps or sec_or_skip in steps
+def _runner(name: str, steps: Sequence[Work]) -> Callable[[argparse.Namespace], int]:
+    reads_sec = sec in steps
 
     def run(_: argparse.Namespace) -> int:
         if not os.environ.get("DATABASE_URL"):
@@ -242,12 +253,79 @@ def _runner(name: str, steps: Sequence[Step]) -> Callable[[argparse.Namespace], 
             print(f"qts {name}: FAILED: {explain(error)}", file=sys.stderr)
             codes.append(EXIT_CODES[FAILED])
         sys.stderr.flush()
-        if reads_sec:  # always the last line
-            print(f"share counts that wait for your approval: {waiting}", flush=True)
-        worst = next((status for status in (FAILED, PARTIAL) if EXIT_CODES[status] in codes), None)
-        return EXIT_CODES[worst] if worst else 0
+        if reads_sec:
+            _say_waiting(waiting)
+        return _worst(codes)
 
     return run
+
+
+def _say_waiting(count: str) -> None:
+    """Always the last line."""
+    print(f"share counts that wait for your approval: {count}", flush=True)
+
+
+def _worst(codes: Sequence[int]) -> int:
+    """`failed` before `partial`: a source that gave nothing must not look like a few symbols."""
+    worst = next((status for status in (FAILED, PARTIAL) if EXIT_CODES[status] in codes), None)
+    return EXIT_CODES[worst] if worst else 0
+
+
+def run_daily(arguments: argparse.Namespace) -> int:
+    """Phase 1 of the table in spec 10, section 5. The minutes are 30 together."""
+    by_hand = ". Run `qts ingest prices` yourself, it has no limit"
+    skip = not arguments.scheduled and not any(_keys())
+    return _run_all(
+        "daily",
+        [
+            Step("prices", partial(_daily_prices, skip=skip), 15, by_hand),
+            Step("btc", partial(_daily_btc, skip=skip), 3),
+            Step("rates", rates, 3),
+            Step("fx ecb", ecb, 1.5),
+            Step("fx fed", fed, 1.5),
+            Step("valuations", partial(_daily_values, "valuations", calculate, skip), 2.5),
+            Step(
+                "indicators", partial(_daily_values, "indicators", calculate_indicators, skip), 2.5
+            ),
+            Step("cleanup", cleanup, 1),
+        ],
+    )
+
+
+def run_weekly(arguments: argparse.Namespace) -> int:
+    """The minutes are 90 together."""
+    hide = arguments.scheduled
+    code = _run_all(
+        "weekly",
+        [
+            Step("reference", partial(reference, hide=hide), 1),
+            Step("assets", partial(assets, hide=hide), 1),
+            Step("approvals", partial(approvals, hide=hide), 1),
+            Step("sec", partial(sec_or_skip, hide=hide), 87),
+        ],
+    )
+    waiting = "unknown"
+    if os.environ.get("DATABASE_URL"):
+        try:
+            with get_engine().connect() as connection:
+                waiting = str(count_waiting(connection, _today()))
+        except ERRORS as error:
+            print(f"qts weekly: {explain(error)}", file=sys.stderr, flush=True)
+    _say_waiting(waiting)
+    return code
+
+
+def _run_all(name: str, steps: Sequence[Step]) -> int:
+    if not os.environ.get("DATABASE_URL"):
+        print(f"qts {name}: DATABASE_URL is not set", file=sys.stderr)
+        return EXIT_CODES[FAILED]
+    try:
+        if name == "daily":
+            _only_local()
+        return _worst(run_steps(get_engine(), steps, _say))
+    except ERRORS as error:
+        print(f"qts {name}: FAILED: {explain(error)}", file=sys.stderr, flush=True)
+        return EXIT_CODES[FAILED]
 
 
 def _now() -> datetime:
@@ -258,12 +336,18 @@ def _today() -> date:
     return _now().date()
 
 
-def _step(name: str, work: Callable[[], Run]) -> int:
-    """Run one job and say in one line how it went."""
+def _step(name: str, work: Callable[[], Run], *, hide: bool = False) -> int:
+    """Run one job and say in one line how it went.
+
+    `hide` is for the jobs whose errors name a symbol: the ones about data/reference.
+    """
     try:
         run = work()
     except (*ERRORS, ReferenceFileError) as error:
         why = str(error) if isinstance(error, ReferenceFileError) else explain(error)
+        if hide and type(error) in (JobError, ReferenceFileError):
+            why = "a file in data/reference is not correct, or was not read yet. "
+            why += "Run `qts ingest reference` and `qts ingest sec` to see more"
         print(f"{name}: FAILED: {why}", flush=True)
         return EXIT_CODES[FAILED]
     count = f"{run.received:,}" + (f" of {run.expected:,}" if run.expected is not None else "")
@@ -273,15 +357,17 @@ def _step(name: str, work: Callable[[], Run]) -> int:
     return EXIT_CODES[run.status]
 
 
-def reference(connection: Connection) -> int:
-    return _step("reference", lambda: ingest_reference(connection, REFERENCE / "sp500.csv"))
+def reference(connection: Connection, *, hide: bool = False) -> int:
+    file = REFERENCE / "sp500.csv"
+    return _step("reference", lambda: ingest_reference(connection, file), hide=hide)
 
 
-def assets(connection: Connection) -> int:
-    return _step("assets", lambda: ingest_assets(connection, REFERENCE / "assets.csv"))
+def assets(connection: Connection, *, hide: bool = False) -> int:
+    file = REFERENCE / "assets.csv"
+    return _step("assets", lambda: ingest_assets(connection, file), hide=hide)
 
 
-def approvals(connection: Connection) -> int:
+def approvals(connection: Connection, *, hide: bool = False) -> int:
     """The decisions from before there was a table. It never changes a decision that is there."""
 
     def work() -> Run:
@@ -291,7 +377,7 @@ def approvals(connection: Connection) -> int:
             run.expected = run.received = len(found)
         return run
 
-    return _step("approvals", work)
+    return _step("approvals", work, hide=hide)
 
 
 def _reported(name: str, work: Callable[[], Report], details: bool) -> int:
@@ -313,14 +399,83 @@ def _only_local() -> None:
         raise JobError("data of Alpaca and Finnhub is only for RUN_MODE=local")
 
 
-def _alpaca() -> Alpaca:
+KEYS = "ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"
+
+
+def _keys() -> tuple[str, str]:
     """The keys are only read here. Real prices stay on the computer of the owner."""
+    return os.environ.get(KEYS[0], "").strip(), os.environ.get(KEYS[1], "").strip()
+
+
+def _alpaca() -> Alpaca:
     _only_local()
-    names = "ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"
-    first, second = (os.environ.get(name, "").strip() for name in names)
-    if not (first and second):
-        raise JobError(f"{names[0]} or {names[1]} is empty")
-    return Alpaca((first, second))
+    keys = _keys()
+    if not all(keys):
+        raise JobError(f"{KEYS[0]} or {KEYS[1]} is empty")
+    return Alpaca(keys)
+
+
+def _recorded_alpaca(connection: Connection, job: str) -> Alpaca:
+    """In `daily` a missing key is in `ingest_runs` too, so that `qts status` can see it."""
+    try:
+        return _alpaca()
+    except JobError:
+        with recorded(connection, job, ALPACA):
+            raise
+
+
+NO_KEY = f"SKIPPED: {KEYS[0]} and {KEYS[1]} are empty"
+
+
+def _daily_prices(connection: Connection, *, skip: bool) -> int:
+    if skip:
+        _say(f"prices: {NO_KEY}")
+        return 0
+    before = connection.execute(
+        text(
+            "SELECT max(data_through) FROM ingest_runs "
+            "WHERE job = 'prices' AND status = 'succeeded' AND NOT is_demo"
+        )
+    ).scalar_one()
+    connection.commit()
+
+    def work() -> Run:
+        return ingest_prices(connection, _recorded_alpaca(connection, "prices"), _now()).run
+
+    code = _step("prices", work)
+    last = finished_sessions(_now())[-1]
+    if code == 0 and before == last:
+        _say(f"prices: no trading day has ended after {last}, so there are no new prices")
+    return code
+
+
+def _daily_btc(connection: Connection, *, skip: bool) -> int:
+    if skip:
+        _say(f"btc: {NO_KEY}")
+        return 0
+    return _step(
+        "btc", lambda: ingest_btc(connection, _recorded_alpaca(connection, "btc"), _now()).run
+    )
+
+
+def _daily_values(
+    name: str, work: Callable[[Connection, date], Report], skip: bool, connection: Connection
+) -> int:
+    """`skip`: without a key there may never have been a price, and that is no failure."""
+    if skip:
+        prices_found = connection.execute(
+            text("SELECT EXISTS (SELECT 1 FROM prices_daily WHERE source = :source)"),
+            {"source": ALPACA},
+        ).scalar_one()
+        connection.commit()
+        if not prices_found:
+            _say(f"{name}: SKIPPED: there are no prices")
+            return 0
+    return _step(name, lambda: work(connection, _today()).run)
+
+
+def cleanup(connection: Connection) -> int:
+    return _step("cleanup", lambda: delete_expired(connection, _now()))
 
 
 def prices(connection: Connection, details: bool, retry_missing: bool = False) -> int:
@@ -404,15 +559,15 @@ def _email() -> str:
     return os.environ.get("SEC_CONTACT_EMAIL", "").strip()
 
 
-def sec_or_skip(connection: Connection) -> int:
+def sec_or_skip(connection: Connection, *, hide: bool = False) -> int:
     """In `weekly`, a source that is not set up is not a failure."""
     if not _email():
         print("sec: SKIPPED: SEC_CONTACT_EMAIL is empty", flush=True)
         return 0
-    return sec(connection)
+    return sec(connection, hide=hide)
 
 
-def sec(connection: Connection) -> int:
+def sec(connection: Connection, *, hide: bool = False) -> int:
     email = _email()
     if not email:
         print("sec: FAILED: SEC_CONTACT_EMAIL is empty", flush=True)
@@ -430,7 +585,8 @@ def sec(connection: Connection) -> int:
         decisions = read(connection)
         provider = SecEdgar(Files(fetch, SEC_CACHE), read_classes(REFERENCE), decisions, _now)
         outcome = ingest_sec(connection, provider, _today())
-        report(outcome, print)
+        if not hide:
+            report(outcome, print)
         return outcome.run
 
-    return _step("sec", work)
+    return _step("sec", work, hide=hide)

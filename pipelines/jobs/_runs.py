@@ -1,5 +1,6 @@
 """One row of `ingest_runs` for every run of a job (spec 10, section 6)."""
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -39,17 +40,27 @@ class Run:
 
 
 @contextmanager
-def one_at_a_time(engine: Engine) -> Iterator[Connection]:
-    """A connection that has the lock. Closing the session gives it back."""
+def one_at_a_time(engine: Engine, wait: float = 0) -> Iterator[Connection]:
+    """A connection that has the lock. Closing the session gives it back.
+
+    `wait` is for how many seconds it tries again while another session has the lock.
+    """
     with engine.connect() as connection:
         connection.detach()
-        free = connection.execute(
-            text("SELECT pg_try_advisory_lock(:key)"), {"key": INGEST_LOCK}
-        ).scalar_one()
-        connection.commit()
+        until = time.monotonic() + wait
+        while not (free := _lock(connection)) and time.monotonic() < until:
+            time.sleep(0.2)
         if not free:
             raise JobError("another ingest is running")
         yield connection
+
+
+def _lock(connection: Connection) -> bool:
+    free: bool = connection.execute(
+        text("SELECT pg_try_advisory_lock(:key)"), {"key": INGEST_LOCK}
+    ).scalar_one()
+    connection.commit()
+    return free
 
 
 @contextmanager

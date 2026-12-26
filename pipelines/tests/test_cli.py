@@ -15,7 +15,7 @@ def test_shows_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "usage: qts" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("arguments", [["daily"], ["calibration"]])
+@pytest.mark.parametrize("arguments", [["hourly"], ["calibration"]])
 def test_unknown_command_fails(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
         main(arguments)
