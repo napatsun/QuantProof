@@ -3,11 +3,13 @@
 import json
 from datetime import date, datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from app.auth.access import current_time
+from app.db import days
 from app.db.days import is_stale, last_finished_day, last_morning, last_session
-from app.db.read import FILTERS, Reader
+from app.db.read import FILTERS, Reader, check_tables
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
@@ -225,6 +227,11 @@ def test_prices_without_volume_and_without_rows(demo: TestClient, owner: TestCli
         "vol_ratio20": "NO_VOLUME",
         "volume": "NO_VOLUME",
     }
+    whole = instrument(demo, "DM01", "/prices")["data"]["rows"]
+    for more in ("?to=9999-12-31", "?from=0001-01-01", "?from=0001-01-01&to=9999-12-31"):
+        assert instrument(demo, "DM01", f"/prices{more}")["data"]["rows"] == whole
+    assert instrument(demo, "DM01", "/prices?to=0001-01-01")["data"]["rows"] == []
+    assert instrument(demo, "DM01", "/prices?from=9999-12-31")["data"]["rows"] == []
     for more in ("?from=2030-01-01", "?to=2000-01-01&indicators=rsi14"):
         assert instrument(demo, "DM01", f"/prices{more}")["data"]["rows"] == []
     assert instrument(owner, "ZQB", "/prices?indicators=ema50")["data"]["indicators"] == {
@@ -305,6 +312,24 @@ def test_ratios_that_are_behind_the_price(owner: TestClient, mixed_database: Eng
     assert instrument(owner, "ZQA", "/prices")["meta"]["freshness"] == "eod"
 
 
+def test_the_expected_day_is_found_once_for_all_instruments(
+    owner: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def counted(now: datetime) -> date:
+        asked.append(now)
+        return last_session(now)
+
+    monkeypatch.setattr(days, "last_session", counted)
+    days._expected.cache_clear()
+    assert len(get(owner, "/markets/heatmap")["data"]["items"]) == 2
+    assert asked == [last_morning(NOW)]
+    at(owner, NOW + timedelta(days=1))  # and again after the next 08:11
+    assert get(owner, "/markets/heatmap")["meta"]["freshness"] == "stale"
+    assert len(asked) == 2
+
+
 def test_a_closed_market_is_not_stale() -> None:
     """Thanksgiving, 26 November 2026, and the weekend after a half day."""
     wednesday, friday = date(2026, 11, 25), date(2026, 11, 27)
@@ -376,6 +401,49 @@ def test_a_table_without_a_filter_cannot_be_read(mixed_database: Engine) -> None
                 reader.all(query)
         with pytest.raises(DBAPIError):  # and nothing can be written
             connection.execute(text("DELETE FROM data_gaps"))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT p.* FROM instruments i, public.prices_daily p",
+        "SELECT j.* FROM instruments i, jobs j",
+        "SELECT * FROM/**/jobs",
+        "SELECT * FROM -- '\njobs",
+        'SELECT * FROM "jobs"',
+        "SELECT * FROM public . prices_daily",
+        "SELECT * FROM (jobs CROSS JOIN instruments)",
+        "SELECT * FROM (SELECT 1) a, jobs",
+        "SELECT * FROM instruments i JOIN prices_daily p ON i.order = 1, jobs",
+        "SELECT 1.FROM jobs",
+        "SELECT ''FROM jobs",
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM instruments, JOBS)",
+        "SELECT id FROM instruments UNION SELECT id FROM jobs",
+        "SELECT id FROM instruments UNION TABLE jobs",
+        "SELECT * FROM LATERAL (SELECT 1) a",
+        "SELECT * FROM query_to_xml('SELECT * FROM jobs', true, true, '')",
+        "SELECT 1; SELECT * FROM jobs",
+        "SELECT $$'$$ FROM jobs --'",
+        "SELECT E'\\'' FROM jobs --'",
+        ", x AS (SELECT 1) SELECT 1",
+        "SELECT 1) SELECT 1",
+        "TABLE jobs",
+        "",
+    ],
+)
+def test_other_ways_to_name_a_table_are_refused(query: str) -> None:
+    """Without a connection: nothing may reach the database."""
+    with pytest.raises(ValueError, match=r"no filter|not allowed|must be a SELECT|not opened"):
+        Reader(MagicMock(), is_demo=True).all(query)
+
+
+def test_usual_queries_are_accepted() -> None:
+    for query in (
+        "SELECT * FROM instruments i, Prices_Daily p WHERE i.id IN (1, 2) ORDER BY i.id, p.date",
+        "SELECT 'it''s FROM jobs -- ok', a.n FROM (SELECT count(*) AS n FROM universes) a",
+        "SELECT id FROM instruments UNION SELECT instrument_id FROM data_gaps",
+    ):
+        check_tables(query)
 
 
 @pytest.mark.parametrize("table", FILTERS)

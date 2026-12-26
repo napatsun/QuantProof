@@ -1,6 +1,6 @@
 """Search, one instrument and its prices (spec 05, section 3)."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from datetime import date, datetime
 
@@ -230,7 +230,7 @@ def prices(
     sources = sources_of(row["sources"], *(bar.pop("source") for bar in bars))
     days = [bar["date"] for bar in bars]
     start = bisect_left(days, first) if first else 0
-    end = len(days) if last is None else bisect_left(days, date.fromordinal(last.toordinal() + 1))
+    end = bisect_right(days, last) if last else len(days)
 
     # From the whole history, so that a value does not depend on the days that were asked for.
     index = pd.Index(days)

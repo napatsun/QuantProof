@@ -7,6 +7,7 @@ cannot be read at all.
 
 import math
 import re
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import Connection, text
@@ -32,7 +33,48 @@ SCOPED = ", ".join(
     f"{name} AS NOT MATERIALIZED (SELECT * FROM {name} WHERE {rule})"  # noqa: S608 - constants
     for name, rule in FILTERS.items()
 )
-READ_FROM = re.compile(r"\b(?:FROM|JOIN)\s+([\w.\"]+)", re.IGNORECASE)
+TEXT = re.compile(r"'(?:[^']|'')*'")
+# Comments, quoted names, dollar quotes and a second command: a query here needs none.
+REFUSED = re.compile(r"--|/\*|[\"'$;]")
+WORD = re.compile(r"\w+|[^\w\s]")
+AFTER_TABLES = {
+    *("where", "group", "having", "window", "order", "limit", "offset", "fetch", "for"),
+    *("union", "intersect", "except", "select"),
+}
+
+
+@lru_cache(maxsize=128)
+def check_tables(query: str) -> None:
+    """Every place of a table must have the plain name of a filtered table, or a SELECT in brackets.
+
+    What this does not understand is refused, for example a schema, LATERAL, a function in FROM or
+    EXTRACT(x FROM y).
+    """
+    if "\\" in query:  # it can move the end of a text, so look before the texts are taken out
+        raise ValueError("a backslash is not allowed in a query")
+    plain = TEXT.sub(" 0 ", query)
+    if found := REFUSED.search(plain):
+        raise ValueError(f"{found[0]} is not allowed in a query")
+    words = [*WORD.findall(plain.lower()), "", ""]
+    if words[0] != "select" or "table" in words:
+        raise ValueError("a query must be a SELECT")
+    in_tables = [False]  # for each open bracket: are we between FROM and WHERE?
+    for before, word, following, after in zip(
+        ["", *words], words, words[1:], words[2:], strict=False
+    ):
+        if word == "(":
+            in_tables.append(False)
+        elif word == ")":
+            if len(in_tables) == 1:
+                raise ValueError("a bracket is closed that was not opened")
+            in_tables.pop()
+        elif word in ("from", "join") or (word == "," and in_tables[-1]):
+            in_tables[-1] = True
+            is_query = (following, after) == ("(", "select")
+            if not is_query and (following not in FILTERS or after in (".", "(")):
+                raise ValueError(f"{following} has no filter for the demo")
+        elif word in AFTER_TABLES and before != ".":  # i.order is a column
+            in_tables[-1] = False
 
 
 class Reader:
@@ -46,9 +88,7 @@ class Reader:
 
     def all(self, query: str, **values: Any) -> list[Row]:
         """`query` is one SELECT. A number that is not finite is None."""
-        for name in READ_FROM.findall(query):
-            if name not in FILTERS:
-                raise ValueError(f"{name} has no filter for the demo")
+        check_tables(query)
         found = self._connection.execute(
             text(f"WITH {SCOPED} {query}"), {**values, "is_demo": self.is_demo}
         )

@@ -102,7 +102,12 @@ def last_morning(now: datetime) -> datetime:
     return datetime.combine(day, MORNING, now.tzinfo)
 
 
+@lru_cache(maxsize=8)
+def _expected(calendar: str, morning: datetime) -> date:
+    """Kept, because it is slow and the same for all instruments of a calendar until 08:11."""
+    return last_finished_day(morning) if calendar == "24/7" else last_session(morning)
+
+
 def is_stale(day: date | None, calendar: str, now: datetime) -> bool:
     """Prices up to `day` are older than what the timer should have brought by now."""
-    expected = last_finished_day if calendar == "24/7" else last_session
-    return day is None or day < expected(last_morning(now))
+    return day is None or day < _expected(calendar, last_morning(now))
