@@ -15,6 +15,11 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 - **401 กับ 403:** ไม่มี token หรือ token ใช้ไม่ได้ = `401`, token ถูกต้องแต่ `role` ไม่ใช่ owner หรือ `sub` ไม่ตรง = `403 OWNER_ONLY`
 - บทบาท `member` (ผู้ล็อกอินที่ไม่ใช่ owner) เป็นงานเฟส D ใน v1 ทุก token ที่ไม่ใช่ owner ได้ `403`
 - token ผิดหรือหมดอายุตอบ `401` **ห้ามลดสิทธิ์เป็นเดโมเงียบๆ**
+- **ชั่วคราวจนกว่างาน #25 (ล็อกอิน) เสร็จ:** API ยังตรวจ token ไม่ได้ ทุกคำขอที่มี header `Authorization` จึงได้ `401 UNAUTHENTICATED` แม้ token ถูกต้อง ไม่มีสวิตช์หรือทางลัดให้เห็นข้อมูลจริง งาน #25 ลบข้อนี้และเริ่มใช้กฎ `403 OWNER_ONLY` ข้างบน
+- `/healthz` และ `/readyz` ไม่อ่าน token
+- endpoint อ่านไม่ส่ง `X-Demo-Session` ก็ได้ แต่นับเพดานรวมกันทุกคนที่ไม่ส่ง ส่งมาแต่ไม่ใช่ UUID ตอบ `400` ส่วนการสร้างงานต้องส่ง
+- ทุก route ต้องระบุเองว่าเปิดให้เดโมหรือเฉพาะ owner มี test ไล่ทุก route และไม่ผ่านถ้า route ใหม่ไม่ระบุ
+- เดโมขอ `id` หรือ universe ของข้อมูลจริงได้ `404` เหมือนไม่มีอยู่ และ owner ขอของเดโมก็เช่นกัน
 
 ## 2. รูปแบบ
 
@@ -24,10 +29,10 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
   "data": {},
   "meta": {
     "sources": ["alpaca"],
-    "as_of": "2026-12-21T21:00:00Z",
+    "as_of": "2026-12-21",
     "freshness": "eod",
     "is_demo": false,
-    "warnings": ["SURVIVORSHIP_BIAS", "DATA_CHANGED"]
+    "warnings": [{"code": "SURVIVORSHIP_BIAS", "args": {}}]
   }
 }
 ```
@@ -40,22 +45,57 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 
 - ผลตอบแทน, yield และน้ำหนักเป็นทศนิยม (`0.0125` = 1.25%) หน้าเว็บเป็นคนจัดรูปแบบ
 - `as_of` คือวันที่ของข้อมูล ไม่ใช่เวลาที่เรียก และ `freshness` เป็น `stale` เมื่อข้อมูลเก่ากว่าวันล่าสุดที่ควรมี (10 ข้อ 5.1) โดยยังส่งข้อมูลเดิมใน `data` ทุก endpoint ที่ใช้ข้อมูลตลาดต้องมีสองค่านี้
+- `meta.as_of` คือวันของราคาล่าสุด วันของงบและอัตราส่วนอยู่ใน `data` ข้างค่านั้น ค้างตัดสินจากวันที่ควรมีเมื่อ 08:11 ครั้งล่าสุดตามเวลาของเครื่อง ด้วยโค้ดชุดเดียวกับตัวตั้งเวลา คำตอบที่ใช้ทั้งราคาและอัตราส่วนเป็น `stale` เมื่ออย่างใดอย่างหนึ่งช้า
+- เดโมเป็น `simulated` เสมอ คำตอบที่ไม่มีข้อมูลตลาด (`/strategies`, `/instruments/search`) มี `as_of` และ `freshness` เป็น `null`
+- `meta.warnings` เป็นคำเตือนของทั้งคำตอบ รูปแบบ `{code, args}` ส่วนเรื่องของค่าเดียวอยู่ใน `notes` ข้างค่านั้น (รูปแบบใน 04 ข้อ 1) ค่าที่ว่างต้องมีเหตุผลตามตารางข้างล่าง
+- `DEBT_MAY_BE_INCOMPLETE` อยู่ที่หนี้และ D/E ทุกค่าที่แสดง รวมเดโม
 - `sources` ใช้รหัสใน 03 ข้อ 1 ค่าที่คำนวณจากหลายแหล่งแสดงทุกแหล่ง เช่น P/E เป็น `["alpaca", "sec_edgar"]`
 - `DIVIDEND_GAP` คืนเมื่อช่วงที่คำนวณอาจขาดงวดปันผล (03 ข้อ 3.5) พร้อม symbol, ช่วงวันที่ และจำนวนงวด
 - `DIVIDEND_MISMATCH` อยู่ที่ `dividend_yield` เมื่อปันผลในรายการไม่ตรงกับที่ราคาบอก (03 ข้อ 3.5) `args` ว่าง ข้อความ: "ราคาบ่งชี้ว่าอาจขาดข้อมูลปันผล yield อาจไม่ตรงกับความจริง"
 - ค่าว่างเป็น `null` ห้ามส่ง `NaN` หรือ `Infinity`
-- รายการยาวใช้ `limit` (สูงสุด 1000) และ `cursor`
+- รายการยาวใช้ `limit` (สูงสุด 1000) และ `cursor` ยกเว้น `/instruments/{id}/prices` ซึ่งส่งทั้งช่วงในครั้งเดียว คำตอบยาวบีบอัดด้วย gzip
+- พารามิเตอร์ที่ไม่รู้จักตอบ `422` และ `details` ของ `422` บอกชื่อฟิลด์กับชนิดของปัญหา ไม่คืนค่าที่ส่งมา
+- `request_id` อยู่ใน header `X-Request-ID` ของทุกคำตอบด้วย
+
+**ค่าไหนที่เป็น `null` แล้วต้องมีเหตุผล**
+
+| ที่ | ต้องมี `notes.<ชื่อ>.empty` | ยกเว้น |
+|---|---|---|
+| หนึ่งช่องของ heatmap | `price`, `change`, `class_market_cap` | `name_th`, `sector`, `as_of`, `market_cap_as_of` วันที่สองช่องหลังว่างเมื่อไม่มีราคาหรือ market cap จึงดูเหตุผลที่ค่านั้น |
+| `/instruments/{id}` | `price`, `fundamentals`, `valuation` และทุกช่องใน `fundamentals` กับ `valuation` | `name_th`, `sector` |
+| `/instruments/{id}/prices` | แต่ละชุดใน `indicators` และ `volume` บอกครั้งเดียวต่อชุด พร้อม `days` คือจำนวนวันที่ว่าง | ไม่มี |
+| `/instruments/search` | ไม่มี | `name_th`, `sector` |
+| `/status/data` | ไม่มี | ทุกช่อง: ว่างแปลว่ายังไม่เคยเกิดขึ้น, ไม่มี error, ใช้กับแหล่งนั้นไม่ได้ หรือไม่แสดงให้เดโม |
+| `meta` | ไม่มี | `as_of`, `freshness` |
+
+endpoint ใหม่ที่มีตัวเลขของตลาดหรือค่าที่คำนวณต้องใส่เหตุผล ส่วนชื่อ ป้ายกำกับ และวันที่ประกอบค่ายกเว้นได้โดยเพิ่มในตารางนี้
+
+**เหตุผลของค่าว่างที่ API ใส่เอง** (ที่เหลือมาจาก `notes` ในฐานข้อมูล)
+
+| `empty` | ความหมาย |
+|---|---|
+| `NO_PRICE` | ไม่มีราคาเลย |
+| `NO_BASE_PRICE` | ไม่มีราคาของวันฐานตาม 06 ข้อ 2.1 |
+| `WARM_UP` | วันแรกๆ ของ indicator ที่ข้อมูลย้อนหลังยังไม่พอ |
+| `NO_VOLUME` | ไม่มีปริมาณซื้อขายให้คำนวณ |
+| `NO_REPORT` | หุ้นที่ยังไม่ได้อ่านงบ |
+| `NOT_APPLICABLE` | สินทรัพย์นี้ไม่มีค่านี้ เช่น งบของกองทุน |
+| `SIMULATED` | ช่องที่บริษัทจำลองไม่มี เช่น เลขเอกสารของ SEC |
+| `NO_VALUE` | ไม่มีค่า และไม่ได้บันทึกเหตุผลไว้ |
 
 | HTTP | code |
 |---|---|
 | 400 | `BAD_REQUEST`, `CSV_INVALID` |
 | 401 / 403 | `UNAUTHENTICATED` / `OWNER_ONLY`, `AI_REGION_BLOCKED`, `AI_CONSENT_REQUIRED`, `AI_REAL_DATA_OFF`, `AI_SOURCE_BLOCKED` |
-| 404 | `NOT_FOUND` |
+| 404 / 405 | `NOT_FOUND` / `METHOD_NOT_ALLOWED` |
 | 409 | `CONFLICT` |
 | 413 | `FILE_TOO_LARGE` |
 | 422 | `VALIDATION`, `RF_REQUIRED`, `LIMIT_EXCEEDED`, `INSUFFICIENT_DATA` |
 | 429 | `RATE_LIMITED`, `QUEUE_FULL`, `AI_VISITOR_LIMIT`, `AI_DAILY_QUOTA`, `AI_BUSY` |
-| 502 / 503 / 504 | `PROVIDER_ERROR` / `WARMING_UP`, `AI_DISABLED`, `AI_NOT_CHECKED` / `AI_TIMEOUT` |
+| 500 | `INTERNAL` |
+| 502 / 503 / 504 | `PROVIDER_ERROR` / `DATABASE_UNAVAILABLE`, `WARMING_UP`, `AI_DISABLED`, `AI_NOT_CHECKED` / `AI_TIMEOUT` |
+
+`DATABASE_UNAVAILABLE` คือต่อฐานข้อมูลไม่ได้ ส่วน `WARMING_UP` คือกำลังเริ่มและรอได้ ทั้ง `500` และ `503` ห้ามมีข้อความของ error, ที่อยู่ หรือรายละเอียดการเชื่อมต่อ ทั้งใน response และ log
 
 ## 3. Endpoint
 
@@ -75,7 +115,7 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 ### ตลาด
 | Method | Path | สิทธิ์ | หมายเหตุ |
 |---|---|---|---|
-| GET | `/markets/heatmap?universe=&period=1d` | D O | F-01 |
+| GET | `/markets/heatmap?universe=&period=1d` | D O | F-01 `period`: `1d`, `1w`, `1m`, `ytd` ไม่ส่ง `universe` ได้ `SP500` หรือ `DEMO` ขนาดช่องใช้ `class_market_cap` หุ้นที่ข้อมูลไม่ครบยังอยู่ในรายการ และ `counts` บอกจำนวน |
 | GET | `/markets/table?universe=&sort=&order=&filter=` | D O | F-02 |
 | POST | `/markets/{universe}/refresh` | O | รีเฟรชถ้าเก่ากว่า 15 นาที |
 | GET | `/markets/clock` | D O | F-03 เวลาตลาดเป็นข้อเท็จจริง แสดงจริงได้ทุกคน |
@@ -84,9 +124,9 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 ### สินทรัพย์
 | Method | Path | สิทธิ์ | หมายเหตุ |
 |---|---|---|---|
-| GET | `/instruments/search?q=` | D O | |
-| GET | `/instruments/{id}` | D O | ข้อมูล + fundamentals + ช่วงที่อาจขาดปันผล |
-| GET | `/instruments/{id}/prices?from=&to=&indicators=ema50,rsi14` | D O | |
+| GET | `/instruments/search?q=&limit=` | D O | `q` 1–50 ตัวอักษร ต้นของ symbol หรือส่วนของชื่อ `limit` 1–50 เริ่มต้น 20 |
+| GET | `/instruments/{id}` | D O | ข้อมูล, ราคาปิดล่าสุด, fundamentals, อัตราส่วน และช่วงที่อาจขาดปันผล |
+| GET | `/instruments/{id}/prices?from=&to=&indicators=ema50,rsi14` | D O | ไม่ส่งวันได้ทั้งหมด `indicators`: `ema50`, `ema100`, `ema200`, `rsi14`, `vol_ratio20` คิดจากประวัติทั้งหมดก่อนตัดช่วง |
 | GET | `/instruments/{id}/quote` | O | หุ้นและ ETF สหรัฐ สินทรัพย์อื่นคืนราคาปิดล่าสุดพร้อม `freshness: eod` |
 | GET | `/instruments/compare?ids=1,2,3&from=&rf_annual=` | D O | 2–5 ตัว |
 | GET | `/events?from=&to=&type=&watchlist=` | D O | F-09 |
@@ -155,6 +195,8 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 
 ### ระบบ
 `GET /status/data` (D O), `GET /healthz`, `GET /readyz` สองตัวหลังอยู่นอก `/api/v1`
+
+`/status/data` ของ owner ใช้กฎเดียวกับ `qts status` (10 ข้อ 8) และมีขนาดฐานข้อมูล ส่วนเดโมเห็นเฉพาะรอบสร้างเดโม ไม่เห็นเวลาหรือสถานะของงานจริง
 
 ## 4. ฟิลด์ของคำขอ
 

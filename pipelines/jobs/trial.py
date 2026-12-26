@@ -14,10 +14,10 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from app.db.days import finished_sessions, last_finished_day
 from sqlalchemy import URL, Connection, create_engine, make_url, text
 from sqlalchemy.exc import ArgumentError
 
-from pipelines.jobs._days import finished_sessions, last_finished_day
 from pipelines.jobs._runs import JobError, one_at_a_time
 from pipelines.jobs.reference import ingest_reference
 from pipelines.jobs.valuations import dividend_basis

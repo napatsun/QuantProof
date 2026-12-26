@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app.db import sources
 from sqlalchemy import Connection, Engine, text
 
 from pipelines.cli import main
@@ -101,7 +102,7 @@ def test_every_step_in_order_and_again(
         )
     with ready.connect() as connection:
         facts = due.read_facts(connection)
-    assert set(due.DAILY) <= facts.keys()
+    assert set(sources.DAILY) <= facts.keys()
     assert due.daily_done(facts, NOW)
     assert not due.daily_done(facts, NOW + timedelta(days=1))
     capsys.readouterr()
@@ -353,7 +354,7 @@ def test_the_timer_shows_no_symbol_of_the_files(
     monkeypatch.setattr(cli, "REFERENCE", tmp_path)
     monkeypatch.delenv("SEC_CONTACT_EMAIL", raising=False)
     for name in ("reference", "approvals"):  # the names of the jobs that the timer looks for
-        assert any(source.job == name and source.provider == "manual" for source in due.WEEKLY)
+        assert any(source.job == name and source.provider == "manual" for source in sources.WEEKLY)
     (tmp_path / "sp500.csv").write_text(f"{HEADER}\nZZZ,,Energy,2020-01-01,,x,2026-12-22\n")
     assert main(["weekly"]) == 1
     assert "ZZZ" in capsys.readouterr().out

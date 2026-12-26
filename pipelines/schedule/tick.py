@@ -11,14 +11,15 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from app.db.days import MORNING, last_morning
+from app.db.sources import SEC, WEEK, Facts, is_late
 from sqlalchemy import Connection
 from sqlalchemy.exc import OperationalError
 
 from pipelines.schedule import due
 from pipelines.schedule.database import OFF, OTHER, SCHEMA, Main, check_content, is_busy
-from pipelines.schedule.due import Facts
 
-SLOTS = (time(8, 11), time(12, 11), time(20, 11))
+SLOTS = (MORNING, time(12, 11), time(20, 11))
 TITLE = "QuantTouchstone"
 OFF_TEXT = "ยังไม่ได้เปิด Docker ข้อมูลยังไม่อัปเดต"
 DATABASE = "database"
@@ -93,7 +94,7 @@ def tick(world: World, state: State) -> str:
     now = world.now()
     slot = latest_slot(now)
     # All slots of a day want the same days, so a day that is done stays done until 08:11.
-    morning = datetime.combine(slot.date(), SLOTS[0], slot.tzinfo)
+    morning = last_morning(now)
     expected = due.expected_days(morning)
     new_slot = state.slot != slot.isoformat()
     state.slot, state.checked_at = slot.isoformat(), now.isoformat(timespec="seconds")
@@ -168,7 +169,7 @@ def _weekly_due(state: State, slot: datetime) -> bool:
     if state.weekly_tried == str(slot.date()):
         return False
     last = state.weekly_done
-    return last is None or slot.date() - date.fromisoformat(last) >= due.WEEK
+    return last is None or slot.date() - date.fromisoformat(last) >= WEEK
 
 
 def _note_done(
@@ -185,10 +186,10 @@ def _statuses(facts: Facts, codes: dict[str, int], now: datetime, with_sec: bool
     """`late` is only for a run that succeeded: the source itself has nothing newer."""
     found = {DATABASE: OK}
     for source, fact in facts.items():
-        if source == due.SEC and not with_sec:
+        if source == SEC and not with_sec:
             continue
         if fact.status == "succeeded":
-            found[source.name] = STALE if due.is_late(source, fact, now) else OK
+            found[source.name] = STALE if is_late(source, fact, now) else OK
         else:  # `running` is a run that was killed
             found[source.name] = PARTIAL if fact.status == "partial" else FAILED
     explained = FAILED in found.values()

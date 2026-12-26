@@ -1,9 +1,12 @@
-"""The nine tables of `build_demo_data`, from memory into the database."""
+"""The demo from memory into the database: `build_demo_data` and what is calculated from it."""
 
-from dataclasses import dataclass, fields, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+from datetime import timedelta
 from typing import Any
 
 import pandas as pd
+from app.db.indicators import VALUES, values
 from app.db.write import merge, stage
 from quanttouchstone.synthetic import DemoData
 from sqlalchemy import Connection, text
@@ -42,6 +45,7 @@ TABLES = (
     Table("prices_daily", ("instrument_id", "date"), OF_DEMO_INSTRUMENT, frozenset({"volume"})),
     Table("fundamentals", ("instrument_id", "as_of", "source"), OF_DEMO_INSTRUMENT),
     Table("valuations_latest", ("instrument_id",), OF_DEMO_INSTRUMENT, frozenset({"pe_ttm"})),
+    Table("indicators_latest", ("instrument_id",), OF_DEMO_INSTRUMENT, frozenset({"vol_ratio20"})),
     Table(
         "corporate_events",
         ("instrument_id", "type", "event_date"),
@@ -59,14 +63,14 @@ def load(connection: Connection, data: DemoData) -> int:
     An instrument that is not in `data` stays with its id and becomes inactive, because the config
     of a trial refers to the id. Any other demo row that is not in `data` is deleted.
     """
-    tables = {field.name for field in fields(data)} - {"high_volatility"}
-    if tables != {table.name for table in TABLES}:
+    made = {field.name for field in fields(data)} - {"high_volatility"}
+    if made | {"indicators_latest"} != {table.name for table in TABLES}:
         raise DemoError("the loader does not know every table of build_demo_data")
+    frames = _frames(data)
 
-    data = _with_report_columns(data)
     ids: dict[str, int] = {}
     for table in TABLES:
-        frame = getattr(data, table.name)
+        frame = frames[table.name]
         if "symbol" in frame and table is not INSTRUMENTS:
             frame = frame.assign(symbol=frame["symbol"].map(ids)).rename(
                 columns={"symbol": "instrument_id"}
@@ -76,33 +80,53 @@ def load(connection: Connection, data: DemoData) -> int:
             found = connection.execute(text("SELECT symbol, id FROM instruments WHERE is_demo"))
             ids = {row.symbol: row.id for row in found}
 
-    expected = sum(len(getattr(data, table.name)) for table in TABLES)
+    expected = sum(map(len, frames.values()))
     if count_rows(connection) != expected:
         raise DemoError("the number of demo rows in the database is not the number written")
     return expected
 
 
-def _with_report_columns(data: DemoData) -> DemoData:
-    """What the reports of the SEC have more. A demo company has one class and nothing preferred.
+def _frames(data: DemoData) -> dict[str, pd.DataFrame]:
+    """Every table, with the columns that the core does not make.
 
-    Calculated here and not in the core, so that the code version of every trial stays the same.
+    They are calculated here, so that the code version of every trial stays the same.
     """
-    reports = data.fundamentals
-    return replace(
-        data,
-        fundamentals=reports.assign(
-            class_shares=reports["shares_outstanding"],
-            common_equity=reports["equity"],
-            common_income_ttm=reports["eps_ttm"] * reports["shares_outstanding"],
-        ),
-        valuations_latest=data.valuations_latest.assign(
-            class_market_cap=data.valuations_latest["market_cap"]
-        ),
+    frames = {field.name: getattr(data, field.name) for field in fields(data)}
+    del frames["high_volatility"]
+    reports, ratios = data.fundamentals, data.valuations_latest
+    # What the reports of the SEC have more. A demo company has one class and nothing preferred.
+    frames["fundamentals"] = reports.assign(
+        class_shares=reports["shares_outstanding"],
+        common_equity=reports["equity"],
+        common_income_ttm=reports["eps_ttm"] * reports["shares_outstanding"],
     )
+    # The only reason for an empty ratio in the demo, with the code that a real company gets.
+    loss: Mapping[str, Any] = {"pe_ttm": {"empty": "EPS_NOT_POSITIVE"}}
+    frames["valuations_latest"] = ratios.assign(
+        class_market_cap=ratios["market_cap"],
+        notes=[loss if empty else {} for empty in ratios["pe_ttm"].isna()],
+    )
+    frames["indicators_latest"] = _indicators(data)
+    return frames
+
+
+def _indicators(data: DemoData) -> pd.DataFrame:
+    """The same formulas as for the real data. No weekday is missing, and the coin has every day."""
+    weekdays = data.instruments.set_index("symbol")["calendar"] != "24/7"
+    rows = []
+    for symbol, prices in data.prices_daily.sort_values("date").groupby("symbol"):
+        days = [day.date() for day in prices["date"]]
+        volumes = [None if pd.isna(volume) else int(volume) for volume in prices["volume"]]
+        before = days[-1] - timedelta(days=1)
+        while weekdays[symbol] and before.weekday() > 4:
+            before -= timedelta(days=1)
+        found = values(days, prices["close"].tolist(), volumes, before)
+        rows.append((symbol, days[-1], *found, [prices["source"].iloc[-1]]))
+    return pd.DataFrame(rows, columns=["symbol", "as_of", *VALUES, "sources"])
 
 
 def count_rows(connection: Connection) -> int:
-    """The demo rows of all nine tables, without instruments that are no longer in the demo."""
+    """The demo rows of all tables, without instruments that are no longer in the demo."""
     parts = [
         f"(SELECT count(*) FROM {table.name} t WHERE {table.demo}"  # noqa: S608 - constants
         f"{' AND t.is_active' if table is INSTRUMENTS else ''})"

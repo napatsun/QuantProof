@@ -8,8 +8,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
+from app.db.days import _closes
 
-from pipelines.jobs._days import _closes
 from pipelines.providers.alpaca import ACTIONS, CRYPTO_BARS, STOCK_BARS, Alpaca
 
 NEW_YORK = ZoneInfo("America/New_York")

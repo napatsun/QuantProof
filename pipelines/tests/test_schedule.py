@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from app.db import sources
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
@@ -76,11 +77,11 @@ def test_expected_days(moment: datetime, days: tuple[str, ...]) -> None:
 
 
 def test_late_is_three_days_and_a_closed_market_is_not_late() -> None:
-    prices = due.DAILY[0]
-    fact = due.Fact("succeeded", 1, 1, None, None, date(2026, 12, 24))
-    assert not due.is_late(prices, fact, at(12, 0, date(2026, 12, 29)))  # Christmas, a weekend
-    assert not due.is_late(prices, fact, at(12, 0, date(2027, 1, 1)) - timedelta(days=1))
-    assert due.is_late(prices, fact, at(12, 0, date(2027, 1, 1)))  # Monday 28 is still missing
+    prices = sources.DAILY[0]
+    fact = sources.Fact("succeeded", 1, 1, None, None, date(2026, 12, 24))
+    assert not sources.is_late(prices, fact, at(12, 0, date(2026, 12, 29)))  # Christmas, a weekend
+    assert not sources.is_late(prices, fact, at(12, 0, date(2027, 1, 1)) - timedelta(days=1))
+    assert sources.is_late(prices, fact, at(12, 0, date(2027, 1, 1)))  # Monday 28 is still missing
 
 
 # --- one run of the timer
@@ -130,7 +131,7 @@ class Timer:
             return 1
         worst = 0
         with self.engine.begin() as connection:
-            for source in due.WEEKLY if name == "weekly" else due.DAILY:
+            for source in sources.WEEKLY if name == "weekly" else sources.DAILY:
                 result, error = self.results.get(source.name, ("succeeded", None))
                 day = source.expected(self.now) if source.expected else None
                 connection.exec_driver_sql(

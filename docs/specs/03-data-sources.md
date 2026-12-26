@@ -20,6 +20,11 @@
 | อัตราปลอดความเสี่ยง USD | กระทรวงการคลังสหรัฐ (`us_treasury`) ตั๋วเงินคลัง 13 สัปดาห์แบบ coupon equivalent เก็บใน `rates_daily` เป็น `UST13W` | ค่าที่ผู้ใช้ตั้ง | รายวันทำการ |
 | อัตราปลอดความเสี่ยง THB | ผู้ใช้กรอก | ไม่มี ถ้าไม่กรอกจะไม่คำนวณ | ตามที่กรอก |
 | ข่าวสหรัฐ | Finnhub news | ว่าง | ตามรอบดึง |
+| รายชื่อ S&P 500 และชื่อบริษัท | Wikipedia (`wikipedia`) ข้อ 5 | รายชื่อเดิม | รายสัปดาห์ |
+| ชื่อของ ETF, BTC และสินทรัพย์ที่ระบบกำหนดเอง | พิมพ์เอง (`manual`) | ไม่มี | คงที่ |
+| ทุกค่าของเดโม | สร้างเอง (`synthetic`) ข้อ 10 | ไม่มี | จำลอง |
+
+ใน `sources` ของคำตอบ รหัส `unknown` แปลว่าแถวนั้นไม่ได้บันทึกแหล่งไว้
 
 ### พักไว้ (ไม่มีงานดึงและไม่แสดง โครงสร้างที่รองรับยังอยู่)
 
@@ -339,11 +344,11 @@ Breadth ใช้ 60 บริษัทในเดโม
 
 `qts demo build` เขียนลงฐานข้อมูลแบบ upsert ใน transaction เดียว `instruments.id` เดิมไม่เปลี่ยน และรันพร้อมกันไม่ได้ (advisory lock)
 
-**เดโมครบ** หมายถึง 9 ตารางที่ `build_demo_data` คืน มีแถวครบตามชุดข้อมูล: `instruments`, `universes`, `universe_members`, `prices_daily`, `fundamentals`, `valuations_latest`, `corporate_events`, `sentiment_daily`, `news_items` ส่วน `indicators_latest` ของเดโมยังไม่เติม จะเติมเมื่อทำ F-02
+**เดโมครบ** หมายถึง 10 ตารางมีแถวครบตามชุดข้อมูล คือ 9 ตารางที่ `build_demo_data` คืน: `instruments`, `universes`, `universe_members`, `prices_daily`, `fundamentals`, `valuations_latest`, `corporate_events`, `sentiment_daily`, `news_items` และ `indicators_latest` ซึ่งตัวโหลดคำนวณจากราคาของเดโมด้วยสูตรเดียวกับข้อมูลจริง (06 ข้อ 2.1)
 
 **แถวเดโมที่ไม่มีในชุดใหม่** ลบใน transaction เดียวกัน ยกเว้น `instruments` ซึ่งตั้ง `is_active = false` และเก็บ `id` ไว้ เพราะ `trials.config` อ้างถึง ถ้ากลับมาในชุดใหม่ให้เป็น `true` ด้วย `id` เดิม แถวที่ไม่ใช่เดโมห้ามแก้หรือลบ ถ้าแถวแบบนั้นใช้ key เดียวกับเดโมให้หยุดและไม่เขียนอะไร
 
-**บันทึกใน `ingest_runs`:** `is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>:<รุ่นของตัวโหลด>:<seed>'` รุ่นของตัวโหลดคิดแบบเดียวกับ `code_version` จากโฟลเดอร์ `pipelines/demo` ส่วน `expected` และ `received` คือจำนวนแถวรวมของ 9 ตาราง ไม่นับ instrument ที่ `is_active = false` สถานะสำเร็จบันทึกใน transaction เดียวกับข้อมูล ส่วนความล้มเหลวบันทึกหลัง rollback
+**บันทึกใน `ingest_runs`:** `is_demo = true`, `job = 'demo_build'`, `provider = 'synthetic:<code_version>:<รุ่นของตัวโหลด>:<seed>'` รุ่นของตัวโหลดคิดแบบเดียวกับ `code_version` จากโฟลเดอร์ `pipelines/demo` และไฟล์สูตร `app/db/indicators.py` การแก้สูตรจึงทำให้ `--if-needed` สร้างเดโมใหม่ ส่วน `expected` และ `received` คือจำนวนแถวรวมของ 10 ตาราง ไม่นับ instrument ที่ `is_active = false` สถานะสำเร็จบันทึกใน transaction เดียวกับข้อมูล ส่วนความล้มเหลวบันทึกหลัง rollback
 
 **`--if-needed`** ข้ามเมื่อรอบที่สำเร็จล่าสุดมี `provider` ตรงกับปัจจุบัน และจำนวนแถวเดโมในฐานข้อมูลเท่ากับ `received` นอกนั้นรวมถึงไม่เคยสำเร็จ ให้สร้างใหม่
 

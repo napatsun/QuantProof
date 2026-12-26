@@ -77,7 +77,7 @@ quanttouchstone/
 │   │   ├── lib/api/         # client สร้างจาก OpenAPI
 │   │   └── messages/{th,en}.json
 │   └── api/                 # FastAPI
-│       └── app/{routers,services,auth,llm,db}/
+│       └── app/{routers,services,auth,llm,db}/   # สูตรของ indicators_latest และกฎวันล่าสุดที่ควรมีอยู่ใน db
 ├── packages/
 │   └── quanttouchstone/src/quanttouchstone/
 │       ├── indicators/  metrics/  pairs/  portfolio/
@@ -109,9 +109,10 @@ quanttouchstone/
 
 ทิศทางการพึ่งพา: `apps/api` และ `pipelines` เรียก `quanttouchstone` ได้ แต่ `quanttouchstone` ห้าม import สองตัวนั้น ตรวจด้วย import-linter ใน CI
 
-โค้ดฐานข้อมูลอยู่ที่เดียวคือ `app.db` ใน `apps/api` และ `pipelines` ใช้ร่วมด้วย ตรวจอีก 2 ข้อ
+โค้ดฐานข้อมูลอยู่ที่เดียวคือ `app.db` ใน `apps/api` และ `pipelines` ใช้ร่วมด้วย รวมกฎวันล่าสุดที่ควรมี (10 ข้อ 5.1) และสูตรของ `indicators_latest` (06 ข้อ 2.1) ซึ่งงานตามเวลา เดโม และ API ต้องใช้ชุดเดียวกัน ตรวจอีก 3 ข้อ
 - `pipelines` import จาก `apps/api` ได้เฉพาะ `app.db`
 - `app.db` ห้าม import ส่วนอื่นของ `app` โมดูลใหม่ใน `app` ต้องเพิ่มในกฎนี้ ไม่เช่นนั้น import-linter ไม่ผ่าน
+- `app.routers` และ `app.services` ห้าม import `app.db.engine` ต้องอ่านผ่าน `Reader` (04 ข้อ 5) ยกเว้น `/readyz`
 
 ใน `quanttouchstone` ตรวจอีก 2 ข้อด้วยวิธีเดียวกัน
 - ตัวสุ่มของ `montecarlo` (`__init__`, `_bootstrap`, `_random`) ห้าม import `metrics` หรือ `backtest` ทั้งทางตรงและทางอ้อม เพราะ `metrics` เรียกใช้ตัวสุ่มนี้ วิธีที่ต้องใช้สองตัวนั้นอยู่ในโมดูลย่อยที่ผู้เรียก import ตรง
@@ -180,7 +181,7 @@ quanttouchstone/
 | `API_JWT_SECRET` | web, api | สุ่มอย่างน้อย 32 ไบต์ |
 | `AUTH_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | web | Auth.js |
 | `OWNER_GITHUB_ID` | web, api | เลข ID ไม่ใช่ชื่อผู้ใช้ |
-| `WEB_ORIGIN` | api | CORS |
+| `WEB_ORIGIN` | api | CORS อนุญาตที่อยู่นี้ที่เดียว ว่างแล้วไม่อนุญาตใคร มี `*` แล้ว API ไม่เริ่ม |
 | `NEXT_PUBLIC_API_URL` | web | ที่อยู่ API |
 | `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | api, CLI เฉพาะ `local` | ราคาและปันผล ใช้ key ของบัญชี paper อ่านข้อมูลอย่างเดียว |
 | `FINNHUB_API_KEY` | api, CLI เฉพาะ `local` | quote, ข่าว และวันประกาศงบของหุ้นสหรัฐ |
@@ -216,5 +217,6 @@ quanttouchstone/
 
 ## 10. Observability
 - log เป็น JSON มี `request_id`, เส้นทาง, เวลา, สถานะ ห้ามมี header, เนื้อหาแชท, เนื้อหาแจ้งเตือน หรือที่อยู่อีเมล
+- เส้นทางใน log คือแม่แบบของ route เช่น `/api/v1/instruments/{instrument_id}` ไม่มี query string และปิด access log ของ uvicorn ความผิดพลาดที่ไม่คาดไว้บันทึกแค่ชนิดกับไฟล์และบรรทัด ไม่บันทึกข้อความ เพราะอาจมีค่าของข้อมูลหรือที่อยู่ฐานข้อมูล
 - `GET /healthz` ไม่แตะฐานข้อมูล, `GET /readyz` ตรวจฐานข้อมูล
 - งานตามเวลาทุกครั้งเขียน `ingest_runs` ล้มเหลวแล้วแจ้งด้วยการแจ้งเตือนของ macOS (10 ข้อ 5.1) และแจ้ง Discord ตั้งแต่เฟส 3

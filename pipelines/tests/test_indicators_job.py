@@ -4,12 +4,13 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 
 import pytest
+from app.db.days import sessions_until
+from app.db.indicators import base_days, returns, values
 from sqlalchemy import Engine
 
-from pipelines.jobs._days import sessions_until
 from pipelines.jobs._runs import one_at_a_time
 from pipelines.jobs.cleanup import delete_expired
-from pipelines.jobs.indicators import base_days, calculate_indicators, returns, values
+from pipelines.jobs.indicators import calculate_indicators
 from pipelines.tests.test_ingest import query, runs, scalars
 
 TODAY = date(2026, 12, 25)

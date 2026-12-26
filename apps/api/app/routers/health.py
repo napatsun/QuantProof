@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.engine import get_engine
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(tags=["system"])
 
 
 @router.get("/healthz")
@@ -16,7 +16,7 @@ def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/readyz")
+@router.get("/readyz", responses={503: {"model": dict[str, str], "description": "no database"}})
 def readyz(response: Response) -> dict[str, str]:
     """The API can reach Postgres."""
     try:
