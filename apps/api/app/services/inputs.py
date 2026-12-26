@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import fields
 from datetime import date
-from typing import Any
+from typing import Any, ClassVar
 
 import pandas as pd
 from quanttouchstone.backtest import BacktestError
@@ -70,19 +70,21 @@ class WatchedMarket(Market):
     seconds. A test counts the reads in every step, and fails if the core reads less often.
     """
 
-    _look: Callable[[], None]
+    _look: ClassVar[Callable[[], None]]
 
     @classmethod
     def of(cls, market: Market, look: Callable[[], None]) -> WatchedMarket:
-        watched = cls(**{item.name: getattr(market, item.name) for item in fields(Market)})
-        object.__setattr__(watched, "_look", look)  # the class is frozen
+        """In a class of its own, so that `replace` keeps `look`: a simulated market is made with
+        it from this one, and is audited for seconds."""
+        own = type(cls.__name__, (cls,), {"_look": staticmethod(look)})
+        watched: WatchedMarket = own(
+            **{item.name: getattr(market, item.name) for item in fields(Market)}
+        )
         return watched
 
     def __getattribute__(self, name: str) -> Any:
         if name in ("prices", "symbol"):  # `symbol`: each backtest asks for it, `rates` only some
-            look = object.__getattribute__(self, "__dict__").get("_look")
-            if look is not None:
-                look()
+            type(self)._look()
         return super().__getattribute__(name)
 
 

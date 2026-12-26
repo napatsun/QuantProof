@@ -11,7 +11,7 @@ from app.db.engine import get_engine
 from quanttouchstone.audit.calibration import FULL, Settings, calibrate, markdown
 from quanttouchstone.synthetic import DEFAULT_SEED
 
-from pipelines import demo
+from pipelines import demo, research
 from pipelines.jobs import cli as jobs
 from pipelines.schedule import cli as schedule
 
@@ -23,6 +23,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_calibration(commands.add_parser("calibration", help="test the audit on simulated markets"))
     _add_demo(commands.add_parser("demo", help="load the made-up demo data"))
     jobs.add_commands(commands)
+    research.add_commands(commands)
     schedule.add_commands(commands)
     arguments = parser.parse_args(argv)
     if arguments.run is None:

@@ -2,7 +2,8 @@
 
 The worker holds WORKER_LOCK during each job, so there is one worker for a database, also if two
 APIs were started. That is why a job that is `running` when the lock is taken was cut off. Between
-two jobs it lets go, and Postgres gives the lock to who waits for it: `qts purge`, for example.
+two jobs it lets go, and Postgres gives the lock to who waits for it: `qts purge`, for example, or
+`qts backtest run`, which does and stores a job by itself.
 """
 
 from collections.abc import Iterator
@@ -48,7 +49,7 @@ def only_worker(engine: Engine) -> Iterator[bool]:
 
 @contextmanager
 def no_worker(engine: Engine, seconds: int) -> Iterator[bool]:
-    """Nothing of a job is stored inside of this. False if a job still ran after `seconds`.
+    """For `qts`: only the caller is at work. False if a job still ran after `seconds`.
 
     Jobs can be added, and they wait. One that was cut off, or whose worker lost its lock, ends
     here, so it cannot store anything later either.
@@ -114,18 +115,28 @@ def report(engine: Engine, job_id: UUID, progress: float) -> bool:
         )
 
 
+def running(engine: Engine) -> tuple[str, UUID] | None:
+    """The kind and the id of the job that has the lock now, for somebody who waits for it."""
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT kind, id FROM jobs WHERE status = 'running' ORDER BY created_at LIMIT 1")
+        ).one_or_none()
+    return (row.kind, row.id) if row else None
+
+
 def end(
     engine: Engine,
     job_id: UUID,
     status: Literal["failed", "interrupted"],
     error_code: str | None = None,
-) -> None:
-    """Nothing happens to a job that was cancelled."""
+) -> bool:
+    """Nothing happens to a job that is over already. False for one of those."""
     with engine.begin() as connection:
-        connection.execute(
+        done = connection.execute(
             text(
                 "UPDATE jobs SET status = :status, error_code = :code, "
                 "finished_at = clock_timestamp() WHERE id = :id AND status = 'running'"
             ),
             {"id": job_id, "status": status, "code": error_code},
         )
+        return bool(done.rowcount)

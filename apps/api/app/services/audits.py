@@ -15,7 +15,8 @@ from quanttouchstone import provenance
 from quanttouchstone.audit.gates import GateId, Status, Verdict
 from quanttouchstone.audit.look_ahead import Cuts
 from quanttouchstone.audit.report import audit
-from quanttouchstone.backtest.trials import n_trials
+from quanttouchstone.backtest.trials import TrialLedger, n_trials
+from quanttouchstone.backtest.validation import Market
 
 from app.db import research
 from app.db.jobs import AUDIT, BACKTEST, AuditResult, Writer
@@ -25,6 +26,7 @@ from app.errors import INSUFFICIENT_DATA, LIMIT_EXCEEDED, NOT_FOUND, ApiError
 from app.schemas import Envelope, Model, WarningItem
 from app.services import checks
 from app.services.answers import meta, sources_of
+from app.services.commands import command
 from app.services.inputs import (
     Snapshot,
     WatchedMarket,
@@ -38,16 +40,19 @@ from app.services.inputs import (
 from app.services.paging import PageQuery, split
 from app.services.requests import (
     MAX_SEED,
+    Limits,
+    Prepared,
     Queued,
     dividend_gaps,
     enqueue,
     jobs_pending,
+    limits_here,
     tried_elsewhere,
     warning,
 )
 from app.services.runs import INSTRUMENTS, data_warnings
 from app.startup import is_hosted
-from app.worker import Tick
+from app.worker import Tick, Work
 
 MIN_PATHS = 1000
 # Measured on 2,520 days, with a reserve: the part of one config, and what the size does not change.
@@ -82,11 +87,24 @@ class AuditRequest(Model):
 def submit(
     reader: Reader, writer: Writer, run_id: UUID, sent: AuditRequest | None
 ) -> Envelope[Queued]:
-    size = HOSTED if is_hosted() else LOCAL
     sent = sent or AuditRequest.model_validate({})
-    if sent.paths is not None and sent.paths > size.paths:
-        raise ApiError(LIMIT_EXCEEDED, {"max_paths": size.paths})
-    asked = checks.ask_about(reader, run_id)
+    return enqueue(writer, prepare(reader, run_id, sent, size_here(), limits_here()))
+
+
+def size_here() -> Size:
+    return HOSTED if is_hosted() else LOCAL
+
+
+def prepare(
+    reader: Reader, run_id: UUID, sent: AuditRequest, size: Size, limits: Limits
+) -> Prepared:
+    words = ["audit", "run", str(run_id), "--seed", str(sent.seed)]
+    if sent.paths is not None:
+        words += ["--paths", str(sent.paths)]
+    offline = command(*words, is_demo=reader.is_demo)
+    if sent.paths is not None and sent.paths > limits.paths:
+        raise ApiError(LIMIT_EXCEEDED, {"max_paths": limits.paths, "command": offline})
+    asked = checks.ask_about(reader, run_id, limits, offline)
     run, family = asked.run, asked.family
     configs = research.ledger(reader, family).configs()
     markets = read_markets(reader, configs)
@@ -104,23 +122,37 @@ def submit(
         "blocks": size.blocks,
         "cuts": size.cuts,
         "seed": sent.seed,
-        "seconds": SECONDS_FOR_ALL + len(configs) * SECONDS_PER_MEMBER,
+        "seconds": SECONDS_FOR_ALL * max(1.0, (sent.paths or size.paths) / LOCAL.paths)
+        + len(configs) * SECONDS_PER_MEMBER,
     }
     about = checks.meta_of(reader, run, asked.instrument, sources, warnings)
-    return enqueue(writer, family.id, AUDIT, request, sources, about)
+    return Prepared(AUDIT, family.id, request, sources, about)
 
 
 # --- do it
 
 
-def do_audit(reader: Reader, request: Mapping[str, Any], tick: Tick) -> AuditResult:
+def load_audit(reader: Reader, request: Mapping[str, Any]) -> Work:
     """N is that of the start of this job, with every run that ended before it."""
     run, family = checks.still_there(reader, request)
-    look = by_time(tick, request["seconds"])
-    ledger = Snapshot(research.ledger(reader, family), look)
-    configs = ledger.configs()
+    stored = research.ledger(reader, family)
+    configs = stored.configs()
     markets = read_markets(reader, configs)
     need_data(configs, markets)
+    sources = family_sources(reader, configs, markets)
+    return lambda tick: _audit(run, stored, markets, sources, request, tick)
+
+
+def _audit(
+    run: Run,
+    stored: TrialLedger,
+    markets: Mapping[int, Market],
+    sources: tuple[str, ...],
+    request: Mapping[str, Any],
+    tick: Tick,
+) -> AuditResult:
+    look = by_time(tick, request["seconds"])
+    ledger = Snapshot(stored, look)
     report = audit(
         run.whole_config,
         ledger,
@@ -133,7 +165,7 @@ def do_audit(reader: Reader, request: Mapping[str, Any], tick: Tick) -> AuditRes
         # They are looked for again when the report is shown.
     )
     return AuditResult(
-        family_id=family.id,
+        family_id=run.family_id,
         report={
             "run_id": run.id,
             "verdict": report.verdict,
@@ -146,7 +178,7 @@ def do_audit(reader: Reader, request: Mapping[str, Any], tick: Tick) -> AuditRes
             "data_hash": report.data_hash,
         },
         trials=ledger.new,
-        sources=family_sources(reader, configs, markets),
+        sources=sources,
     )
 
 
@@ -224,6 +256,10 @@ def show_audit(reader: Reader, audit_id: UUID) -> Envelope[AuditDetail]:
     run = research.run(reader, found.run_id) if found else None
     if found is None or run is None:
         raise ApiError(NOT_FOUND)
+    return answer(reader, found, run)
+
+
+def answer(reader: Reader, found: Audit, run: Run) -> Envelope[AuditDetail]:
     (instrument,) = reader.all(INSTRUMENTS, ids=run.instrument_ids)
     first = date.fromisoformat(run.metrics["data_from"])
     gaps = dividend_gaps(reader, instrument, first, run.whole_config.end)

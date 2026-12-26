@@ -40,6 +40,8 @@ def configure_logging() -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(JsonLines())
         ours.addHandler(handler)
+    # Its warnings have a character of what was sent, for example of a file.
+    logging.getLogger("python_multipart").setLevel(logging.CRITICAL + 1)
     # It writes the whole address with the query.
     logging.getLogger("uvicorn.access").disabled = True
 

@@ -1,22 +1,18 @@
 """The work of a backtest job. It only reads: the worker writes what comes back."""
 
 import itertools
-from collections.abc import Iterable, Mapping
+import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
+from datetime import date
 from typing import Any
 from uuid import UUID
 
 import numpy as np
 from quanttouchstone import provenance
-from quanttouchstone.backtest.configs import (
-    MAX_GRID,
-    RATE_SERIES,
-    Config,
-    neighbours,
-    parameter_grid,
-)
-from quanttouchstone.backtest.trials import TrialLedger, record_trials
-from quanttouchstone.backtest.validation import Evaluation, evaluate, window_hash
+from quanttouchstone.backtest.configs import RATE_SERIES, Config, neighbours, parameter_grid
+from quanttouchstone.backtest.trials import MemoryLedger, Trial, TrialLedger, record_trials
+from quanttouchstone.backtest.validation import Evaluation, Market, evaluate, window_hash
 
 from app.db import research
 from app.db.jobs import RunResult
@@ -25,28 +21,61 @@ from app.db.read import Reader
 from app.db.trials import config_from_json
 from app.services.inputs import Snapshot, first_day, need_data, used_sources
 from app.services.requests import with_grid
-from app.worker import Tick
+from app.worker import Tick, Work
 
 MAX_POINTS = 600
 
 
-def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> RunResult:
-    family = research.family(reader, UUID(request["family_id"]))
-    if family is None:
-        raise LookupError("the family is gone")
+def load_backtest(reader: Reader, request: Mapping[str, Any]) -> Work:
+    """Without a family, which is only possible in `qts`, the trials are in memory."""
+    stored: TrialLedger = MemoryLedger()
+    family_id = None
+    if request["family_id"] is not None:
+        family = research.family(reader, UUID(request["family_id"]))
+        if family is None:
+            raise LookupError("the family is gone")
+        family_id, stored = family.id, research.ledger(reader, family)
     market = read_market(reader, request["instrument_id"])
     base = config_from_json({**request, "instrument_ids": [market.instrument_id]})
-    grid = parameter_grid(base.strategy, base.params, request["grid"], limit=MAX_GRID)
+    grid = parameter_grid(base.strategy, base.params, request["grid"], limit=sys.maxsize)
     configs = with_grid(base, grid)
-    stored = research.ledger(reader, family)
     counted = _neighbours(reader, request.get("counted_runs", ()), stored)
     need_data((*configs, *counted), {market.instrument_id: market})
-    done = itertools.count()
-    total = len(configs) + len(counted)
-    ledger = Snapshot(stored, lambda: tick(next(done) / total))
-    record_trials(ledger, (*configs, *counted), market)
-    trials = tuple(ledger.rows.values())
+    main = configs[0]
+    first = first_day(main, market)
+    sources = used_sources(
+        reader, market.instrument_id, first, main.end, with_series=main.rf == RATE_SERIES
+    )
 
+    def work(tick: Tick) -> RunResult:
+        done = itertools.count()
+        total = len(configs) + len(counted)
+        ledger = Snapshot(stored, lambda: tick(next(done) / total))
+        record_trials(ledger, (*configs, *counted), market)
+        trials = tuple(ledger.rows.values())
+        return RunResult(
+            run={
+                "family_id": family_id,
+                "strategy": main.strategy,
+                "instrument_ids": list(main.instrument_ids),
+                "params": dict(main.params),
+                "config": {name: request[name] for name in ("start", "end", "costs", "rf")},
+                "seed": request["seed"],
+                "code_version": provenance.CODE_VERSION,
+                "data_hash": window_hash(main, market),
+                **_results(configs, market, trials, first),
+                "sources": list(sources),
+            },
+            trials=trials,
+        )
+
+    return work
+
+
+def _results(
+    configs: Sequence[Config], market: Market, trials: Iterable[Trial], first: date
+) -> dict[str, Any]:
+    """`metrics` and `equity`."""
     main = configs[0]
     result = evaluate(main, market)
     # The line to compare with. It is not a choice of the user, so it is no trial.
@@ -68,31 +97,10 @@ def calculate(reader: Reader, request: Mapping[str, Any], tick: Tick) -> RunResu
             for config in configs
         ],
     }
-    first = first_day(main, market)
-    return RunResult(
-        run={
-            "family_id": family.id,
-            "strategy": main.strategy,
-            "instrument_ids": list(main.instrument_ids),
-            "params": dict(main.params),
-            "config": {name: request[name] for name in ("start", "end", "costs", "rf")},
-            "seed": request["seed"],
-            "code_version": provenance.CODE_VERSION,
-            "data_hash": window_hash(main, market),
-            "metrics": {**summary, "data_from": first.isoformat()},
-            "equity": _equity(result, holding),
-            "sources": list(
-                used_sources(
-                    reader,
-                    market.instrument_id,
-                    first,
-                    main.end,
-                    with_series=main.rf == RATE_SERIES,
-                )
-            ),
-        },
-        trials=trials,
-    )
+    return {
+        "metrics": {**summary, "data_from": first.isoformat()},
+        "equity": _equity(result, holding),
+    }
 
 
 def _neighbours(reader: Reader, run_ids: Iterable[str], ledger: TrialLedger) -> tuple[Config, ...]:

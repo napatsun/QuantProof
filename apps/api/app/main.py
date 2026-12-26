@@ -29,15 +29,19 @@ from app.routers import (
     instruments,
     jobs,
     markets,
+    montecarlo,
     quant,
     status,
+    tradecheck,
 )
 from app.schemas import errors
-from app.services.audits import do_audit
-from app.services.calculate import calculate
-from app.services.checks import do_sensitivity, do_walk_forward
+from app.services.audits import load_audit
+from app.services.calculate import load_backtest
+from app.services.checks import load_sensitivity, load_walk_forward
+from app.services.montecarlo import KINDS
+from app.services.montecarlo import load as load_simulation
 from app.startup import check_environment
-from app.worker import Worker
+from app.worker import Worker, task
 
 EVERYWHERE = errors(
     *(BAD_REQUEST, UNAUTHENTICATED, VALIDATION, RATE_LIMITED, INTERNAL, DATABASE_UNAVAILABLE)
@@ -61,10 +65,11 @@ def create_app() -> FastAPI:
     app.state.limiter = Limiter()
     app.state.worker = Worker(
         {
-            BACKTEST: calculate,
-            WALK_FORWARD: do_walk_forward,
-            SENSITIVITY: do_sensitivity,
-            AUDIT: do_audit,
+            BACKTEST: task(load_backtest),
+            WALK_FORWARD: task(load_walk_forward),
+            SENSITIVITY: task(load_sensitivity),
+            AUDIT: task(load_audit),
+            **{kind: task(load_simulation(kind)) for kind in KINDS},
         }
     )
     add_handlers(app)
@@ -84,7 +89,10 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     v1 = APIRouter(prefix=PREFIX, responses=EVERYWHERE)
-    for part in (markets, instruments, quant, families, backtests, audits, jobs, status):
+    for part in (
+        *(markets, instruments, quant, families, backtests, audits, montecarlo, tradecheck),
+        *(jobs, status),
+    ):
         v1.include_router(part.router)
     app.include_router(v1)
     return app

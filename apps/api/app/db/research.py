@@ -13,6 +13,7 @@ from uuid import UUID
 from quanttouchstone.backtest.configs import Config
 from quanttouchstone.backtest.trials import MemoryLedger, TrialLedger
 
+from app.db.jobs import MONTE_CARLO
 from app.db.read import Reader, Row
 from app.db.trials import config_from_json, trial_from_row
 
@@ -260,6 +261,29 @@ def last_check(reader: Reader, kind: str, run_id: UUID) -> Check | None:
         limit=1,
     )
     return Check(**row) if row else None
+
+
+@dataclass(frozen=True)
+class Simulation:
+    """A finished Monte Carlo of any kind."""
+
+    id: UUID
+    kind: str
+    request: dict[str, Any]
+    result: dict[str, Any] | None
+    """None after `qts purge`."""
+    sources: list[str]
+    created_at: datetime
+
+
+def simulation(reader: Reader, job_id: UUID) -> Simulation | None:
+    row = reader.first(
+        "SELECT id, kind, request, result, sources, created_at FROM jobs "
+        "WHERE id = :id AND status = 'succeeded' AND kind = ANY (:kinds)",
+        id=job_id,
+        kinds=list(MONTE_CARLO),
+    )
+    return Simulation(**row) if row else None
 
 
 def counts(reader: Reader, shown: Iterable[Family]) -> dict[UUID, Count]:

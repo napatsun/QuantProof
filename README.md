@@ -64,6 +64,12 @@ uv run --env-file .env qts status
 
 **วิธีหยุด:** กด `Ctrl+C` เพื่อหยุดเว็บและ API ส่วน Postgres ยังทำงานต่อ หยุดด้วย `docker compose stop` (ข้อมูลยังอยู่)
 
+รัน backtest, audit และ Monte Carlo นอกเพดานของ API ได้จาก CLI (ดูตารางใน [spec 10 ข้อ 6](docs/specs/10-alerts-jobs.md)) ใส่ `--demo` แล้วใช้ข้อมูลจำลองและไม่บันทึกอะไร:
+
+```bash
+uv run --env-file .env qts backtest run --demo --json '{"symbol": "DM01", "strategy": "sma_cross", "params": {"fast": 20, "slow": 100}}'
+```
+
 คำสั่งอื่น: `make test`, `make lint` และ `make help`
 
 `make test` ต้องเปิด Docker ไว้ เพราะจะเปิด Postgres ชั่วคราวแยกจากฐานข้อมูลที่ใช้พัฒนา แล้วลบเมื่อจบ ถ้ามี Postgres สำหรับทดสอบอยู่แล้วให้ตั้ง `TEST_DATABASE_URL` เทสต์จะสร้างและลบเฉพาะฐานข้อมูลชื่อ `qts_test_…` ของตัวเอง

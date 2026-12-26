@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
+from sqlalchemy import Engine
 
 from apps.api.tests.conftest import MARKS
 
@@ -39,6 +40,7 @@ class Ids:
     family_id: str
     run_id: str
     audit_id: str = str(UUID(int=3))
+    simulation_id: str = str(UUID(int=4))
 
     @property
     def job_id(self) -> str:
@@ -55,6 +57,17 @@ def new_run(ids: Ids) -> dict[str, Any]:
     }
 
 
+def of_run(ids: Ids) -> dict[str, Any]:
+    return {"run_id": ids.run_id, "paths": 100}
+
+
+def of_instrument(ids: Ids) -> dict[str, Any]:
+    return {"instrument_id": ids.instrument_id, "rf": {"annual": 0.02}, "target_price": 1.5}
+
+
+ABOUT_AN_ID = (new_run, of_run, of_instrument)
+TRADECHECK = f"POST {V1}/tradecheck"
+CSV = b"date,equity\n2026-01-01,100\n2026-01-02,101\n2026-01-03,100\n"
 type Body = Callable[[Ids], dict[str, Any]]
 # For each route: queries and bodies that together show everything it can show.
 REQUESTS: dict[str, list[tuple[str, Body | None]]] = {
@@ -87,6 +100,13 @@ REQUESTS: dict[str, list[tuple[str, Body | None]]] = {
     f"POST {V1}/backtests/{{run_id}}/audit": [("", lambda ids: {"paths": 1000, "seed": 7})],
     f"GET {V1}/audits": [("?backtest_id={run_id}", None)],
     f"GET {V1}/audits/{{audit_id}}": [("", None)],
+    **{
+        f"POST {V1}/montecarlo/{kind}": [("", of_run)]
+        for kind in ("bootstrap", "permutation", "cost_stress", "synthetic")
+    },
+    f"POST {V1}/montecarlo/price": [("", of_instrument)],
+    f"GET {V1}/montecarlo/{{simulation_id}}": [("", None)],
+    TRADECHECK: [("", lambda ids: {"format": "equity", "n_tried": 1})],
     f"GET {V1}/jobs/{{job_id}}": [("", None)],
     f"DELETE {V1}/jobs/{{job_id}}": [("", None)],  # it is finished, so the answer is a conflict
 }
@@ -95,6 +115,7 @@ WITHOUT_DATA = {
     f"GET {V1}/strategies",
     f"POST {V1}/families",
     f"DELETE {V1}/jobs/{{job_id}}",
+    TRADECHECK,
 }
 
 
@@ -168,7 +189,11 @@ def lab(client: TestClient, instrument_id: int) -> Ids:
         sent = client.post(f"{V1}/backtests/{run_id}/{name}")
         assert sent.status_code == 202, sent.text
     client.app.state.worker.drain()  # type: ignore[attr-defined]
-    return Ids(instrument_id, family, run_id, sent.json()["data"]["job_id"])
+    audit_id = sent.json()["data"]["job_id"]
+    sent = client.post(f"{V1}/montecarlo/bootstrap", json={"run_id": run_id, "paths": 100})
+    assert sent.status_code == 202, sent.text
+    client.app.state.worker.drain()  # type: ignore[attr-defined]
+    return Ids(instrument_id, family, run_id, audit_id, sent.json()["data"]["job_id"])
 
 
 def send(
@@ -183,8 +208,12 @@ def send(
         run_id=ids.run_id,
         job_id=ids.job_id,
         audit_id=ids.audit_id,
+        simulation_id=ids.simulation_id,
     )
-    answer = client.request(method, url, json=body(ids) if body else None, **more)
+    sent: dict[str, Any] = {"json": body(ids) if body else None}
+    if name == TRADECHECK and body:
+        sent = {"data": body(ids), "files": {"file": ("t.csv", CSV)}}
+    answer = client.request(method, url, **sent, **more)
     if answer.status_code == 202:  # else the queue is full after five of them
         ended = client.delete(f"{V1}/jobs/{answer.json()['data']['job_id']}")
         assert ended.status_code == 200, ended.text
@@ -201,17 +230,19 @@ def marks_in(text: str) -> set[str]:
     return {mark for mark in MARKS if mark in text.lower()}
 
 
-def test_the_demo_never_shows_real_data(visitor: TestClient, owner: TestClient) -> None:
-    real = [
-        replace(lab(owner, ids_of(owner, "zqa")[0]), instrument_id=n) for n in ids_of(owner, "zq")
-    ]
-    assert len(real) == 5
+def test_the_demo_never_shows_real_data(
+    long_market: Engine, visitor: TestClient, owner: TestClient
+) -> None:
+    long = ids_of(owner, "zqlong")[0]
+    his = lab(owner, long)
+    real = [his, *(replace(his, instrument_id=n) for n in ids_of(owner, "zq") if n != long)]
+    assert len(real) == 8
     own = lab(visitor, ids_of(visitor, "dm0")[0])
     for name, suffix, body in every_request():
         for ids in (*real, own):
             answer = send(visitor, name, suffix, body, ids)
             assert marks_in(answer.text) == set(), name
-            about_an_id = "{" in name + suffix or body is new_run
+            about_an_id = "{" in name + suffix or body in ABOUT_AN_ID
             if ids is not own and about_an_id:
                 assert (answer.status_code, answer.json()["error"]["code"]) == (404, "NOT_FOUND")
                 continue
@@ -238,11 +269,13 @@ def test_the_demo_never_shows_real_data(visitor: TestClient, owner: TestClient) 
     assert visitor.get(f"{V1}/markets/heatmap?universe=SP500").status_code == 404
 
 
-def test_the_owner_never_sees_the_demo(owner: TestClient, visitor: TestClient) -> None:
+def test_the_owner_never_sees_the_demo(
+    long_market: Engine, owner: TestClient, visitor: TestClient
+) -> None:
     simulated = lab(visitor, ids_of(visitor, "dm0")[0])
-    own = lab(owner, ids_of(owner, "zqa")[0])
+    own = lab(owner, ids_of(owner, "zqlong")[0])
     for name, suffix, body in every_request():
-        if "{" in name + suffix or body is new_run:
+        if "{" in name + suffix or body in ABOUT_AN_ID:
             assert send(owner, name, suffix, body, simulated).status_code == 404, name
         answer = send(owner, name, suffix, body, own)
         assert "synthetic" not in answer.text and "DM0" not in answer.text, name
