@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
+from apps.api.tests.lab import LONG, SESSION
 from pipelines.jobs._runs import one_at_a_time
 from pipelines.jobs.indicators import calculate_indicators
 
@@ -98,6 +99,21 @@ def owner(mixed_database: Engine, make_app: Callable[[str], FastAPI]) -> TestCli
     app = make_app(mixed_database.url.render_as_string(hide_password=False))
     app.dependency_overrides[current_caller] = lambda: Caller("owner")
     return TestClient(app)
+
+
+@pytest.fixture
+def visitor(demo: TestClient) -> TestClient:
+    """A visitor whose browser sends its session."""
+    demo.headers["X-Demo-Session"] = SESSION
+    return demo
+
+
+@pytest.fixture
+def long_market(mixed_database: Engine) -> Engine:
+    """With "real" instruments that have enough days for a backtest."""
+    with mixed_database.begin() as connection:
+        connection.exec_driver_sql(LONG)
+    return mixed_database
 
 
 @pytest.fixture

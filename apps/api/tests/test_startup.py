@@ -1,6 +1,6 @@
 import pytest
 from app.main import create_app
-from app.startup import StartupError, check_environment
+from app.startup import StartupError, check_environment, thai_rate
 
 GOOD = "g" * 32
 REQUIRED = {
@@ -48,3 +48,16 @@ def test_app_is_not_created_with_a_short_secret(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("API_JWT_SECRET", "x" * 31)
     with pytest.raises(StartupError, match="API_JWT_SECRET"):
         create_app()
+
+
+@pytest.mark.parametrize("value", ["1.5", "-0.06", "nan", "inf", "1.5%", "secret"])
+def test_a_wrong_thai_rate_is_refused(value: str) -> None:
+    """1.5 is most likely meant as 1.5%, and that would be a wrong Sharpe without any message."""
+    with pytest.raises(StartupError, match="RF_THB_ANNUAL") as error:
+        check_environment(environment("local") | {"RF_THB_ANNUAL": value})
+    assert "secret" not in str(error.value)
+
+
+def test_a_thai_rate_has_no_default() -> None:
+    assert thai_rate({}) is thai_rate({"RF_THB_ANNUAL": " "}) is None
+    assert thai_rate({"RF_THB_ANNUAL": "0"}) == 0

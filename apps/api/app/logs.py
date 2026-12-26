@@ -44,6 +44,13 @@ def configure_logging() -> None:
     logging.getLogger("uvicorn.access").disabled = True
 
 
+def kind_and_place(error: BaseException) -> str:
+    """Never the text of the error, which can have data in it."""
+    places = traceback.extract_tb(error.__traceback__)[-4:]
+    where = " > ".join(f"{place.filename}:{place.lineno}" for place in places)
+    return f"{type(error).__name__} at {where}"
+
+
 class RequestLog:
     """The outermost layer: gives each request its id and writes the line."""
 
@@ -104,9 +111,7 @@ class Unexpected:
         try:
             await self.app(scope, receive, watched)
         except Exception as error:
-            places = traceback.extract_tb(error.__traceback__)[-4:]
-            where = " > ".join(f"{place.filename}:{place.lineno}" for place in places)
-            scope["state"]["error"] = f"{type(error).__name__} at {where}"
+            scope["state"]["error"] = kind_and_place(error)
             if not started:
                 request = Request(scope)
                 await answer(request, ApiError(INTERNAL))(scope, receive, send)

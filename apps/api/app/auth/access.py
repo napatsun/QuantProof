@@ -13,9 +13,11 @@ from uuid import UUID
 from fastapi import Depends, Header, Request
 
 from app.db.engine import get_engine
+from app.db.jobs import DemoWriter, OwnerWriter, Writer
 from app.db.read import Reader
 from app.errors import BAD_REQUEST, UNAUTHENTICATED, ApiError
-from app.limits import READ_DEMO, READ_DEMO_ALL, READ_OWNER, Limiter
+from app.limits import JOBS_DEMO, JOBS_OWNER, READ_DEMO, READ_DEMO_ALL, READ_OWNER, Limiter
+from app.startup import is_hosted
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,34 @@ DEMO_AND_OWNER = Depends(allow_demo)
 OWNER_ONLY = Depends(require_owner)
 
 
+def need_session(caller: CurrentCaller) -> None:
+    """For what belongs to one visitor. Without a session it would belong to all of them."""
+    if caller.is_demo and caller.session is None:
+        raise ApiError(BAD_REQUEST, {"header": "X-Demo-Session", "expected": "uuid"})
+
+
+def may_write(caller: CurrentCaller) -> None:
+    """In `hosted`, a visitor needs a ticket to write (spec 05, section 1). Phase D brings it."""
+    if caller.is_demo and is_hosted():
+        raise ApiError(UNAUTHENTICATED)
+    need_session(caller)
+
+
+def count_job(request: Request, caller: CurrentCaller) -> None:
+    may_write(caller)
+    limiter: Limiter = request.app.state.limiter
+    if caller.is_demo:
+        limiter.use({f"job demo {caller.session}": JOBS_DEMO})
+    else:
+        limiter.use({"job owner": JOBS_OWNER})
+
+
+# In addition to one of the two above.
+WITH_SESSION = Depends(need_session)
+WRITES = Depends(may_write)
+CREATES_JOB = Depends(count_job)
+
+
 def current_time() -> datetime:
     """In the time zone of this computer, like the timer."""
     return datetime.now().astimezone()
@@ -87,7 +117,25 @@ Now = Annotated[datetime, Depends(current_time)]
 def open_reader(caller: CurrentCaller) -> Iterator[Reader]:
     """The only way from a route to the data: what it reads depends on the caller."""
     with get_engine().connect() as connection:
-        yield Reader(connection, is_demo=caller.is_demo)
+        yield Reader(connection, is_demo=caller.is_demo, session=caller.session)
 
 
 Data = Annotated[Reader, Depends(open_reader)]
+
+
+def writer_of(caller: CurrentCaller) -> Writer:
+    """The only way from a route to a change. A visitor gets a writer that knows only `jobs`."""
+    if not caller.is_demo:
+        return OwnerWriter(get_engine())
+    may_write(caller)
+    return DemoWriter(get_engine(), caller.session or "")
+
+
+def owner_writer(caller: CurrentCaller) -> OwnerWriter:
+    if caller.is_demo:
+        raise ApiError(UNAUTHENTICATED)
+    return OwnerWriter(get_engine())
+
+
+Changes = Annotated[Writer, Depends(writer_of)]
+OwnerChanges = Annotated[OwnerWriter, Depends(owner_writer)]
