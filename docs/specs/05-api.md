@@ -17,7 +17,8 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 - token ผิดหรือหมดอายุตอบ `401` **ห้ามลดสิทธิ์เป็นเดโมเงียบๆ**
 - **ชั่วคราวจนกว่างาน #25 (ล็อกอิน) เสร็จ:** API ยังตรวจ token ไม่ได้ ทุกคำขอที่มี header `Authorization` จึงได้ `401 UNAUTHENTICATED` แม้ token ถูกต้อง ไม่มีสวิตช์หรือทางลัดให้เห็นข้อมูลจริง งาน #25 ลบข้อนี้และเริ่มใช้กฎ `403 OWNER_ONLY` ข้างบน
 - `/healthz` และ `/readyz` ไม่อ่าน token
-- endpoint อ่านไม่ส่ง `X-Demo-Session` ก็ได้ แต่นับเพดานรวมกันทุกคนที่ไม่ส่ง ส่งมาแต่ไม่ใช่ UUID ตอบ `400` ส่วนการสร้างงานต้องส่ง
+- endpoint อ่านไม่ส่ง `X-Demo-Session` ก็ได้ แต่นับเพดานรวมกันทุกคนที่ไม่ส่ง ส่งมาแต่ไม่ใช่ UUID ตอบ `400` ส่วนการเขียนทุกอย่างและ `POST /backtests/preview` ต้องส่ง ไม่เช่นนั้นตอบ `400` รายการของเดโมที่ไม่ส่งว่างเปล่า
+- **ชั่วคราวจนกว่าใบผ่านผู้เยี่ยมชมเสร็จ (เฟส D):** ใน `hosted` เดโมเขียนไม่ได้ ได้ `401 UNAUTHENTICATED` ทุก endpoint ที่เขียน ส่วน preview ใช้ได้
 - ทุก route ต้องระบุเองว่าเปิดให้เดโมหรือเฉพาะ owner มี test ไล่ทุก route และไม่ผ่านถ้า route ใหม่ไม่ระบุ
 - เดโมขอ `id` หรือ universe ของข้อมูลจริงได้ `404` เหมือนไม่มีอยู่ และ owner ขอของเดโมก็เช่นกัน
 
@@ -66,6 +67,11 @@ Base path `/api/v1` เป็น JSON, FastAPI สร้าง OpenAPI และ
 | `/instruments/{id}/prices` | แต่ละชุดใน `indicators` และ `volume` บอกครั้งเดียวต่อชุด พร้อม `days` คือจำนวนวันที่ว่าง | ไม่มี |
 | `/instruments/search` | ไม่มี | `name_th`, `sector` |
 | `/status/data` | ไม่มี | ทุกช่อง: ว่างแปลว่ายังไม่เคยเกิดขึ้น, ไม่มี error, ใช้กับแหล่งนั้นไม่ได้ หรือไม่แสดงให้เดโม |
+| `/families` | ไม่มี | `next_cursor`, `expires_at` |
+| `/backtests` | ทุกช่องใน `metrics` | `next_cursor` |
+| `/backtests/{id}` | ทุกช่องใน `metrics`, `equity` และ `configs.sharpe` บอกครั้งเดียว พร้อม `configs` คือจำนวนชุดที่ว่าง | `purged_at` |
+| `/backtests/preview` | ไม่มี เหตุผลอยู่ใน `blocking` | `rf`, `rf_source`, `trials_to_add`, `trials_from_sensitivity` |
+| `/jobs/{id}` | ไม่มี | `resource_id`, `error_code`, `finished_at`, `expires_at` |
 | `meta` | ไม่มี | `as_of`, `freshness` |
 
 endpoint ใหม่ที่มีตัวเลขของตลาดหรือค่าที่คำนวณต้องใส่เหตุผล ส่วนชื่อ ป้ายกำกับ และวันที่ประกอบค่ายกเว้นได้โดยเพิ่มในตารางนี้
@@ -82,6 +88,21 @@ endpoint ใหม่ที่มีตัวเลขของตลาดห�
 | `NOT_APPLICABLE` | สินทรัพย์นี้ไม่มีค่านี้ เช่น งบของกองทุน |
 | `SIMULATED` | ช่องที่บริษัทจำลองไม่มี เช่น เลขเอกสารของ SEC |
 | `NO_VALUE` | ไม่มีค่า และไม่ได้บันทึกเหตุผลไว้ |
+| `TOO_FEW_DAYS` | ผลตอบแทนไม่ถึง 60 วัน (06 ข้อ 3) |
+| `NOT_DEFINED` | คำนวณไม่ได้เพราะตัวหารเป็นศูนย์ เช่น Sharpe ของกลยุทธ์ที่ไม่เคยซื้อ |
+| `PURGED` | ลบแล้วด้วย `qts purge` (04 ข้อ 7) |
+
+**คำเตือนของ backtest** (`meta.warnings`)
+
+| `code` | `args` | ความหมาย |
+|---|---|---|
+| `WINDOW_ADJUSTED` | `asked_start`, `asked_end`, `start`, `end` | ปรับช่วงที่ขอเป็นวันซื้อขายจริง |
+| `WINDOW_MISMATCH` | `start`, `end`, `last_start`, `last_end` | ช่วงไม่ตรงกับ run ล่าสุด (ข้อ 4.2) |
+| `CONFIGS_DROPPED` | `configs` | จำนวนชุดที่ตัดเพราะผิดเงื่อนไขร่วม |
+| `TRIED_IN_OTHER_FAMILY` | `trials`, `families` | family อื่นเคยลองกลยุทธ์และสินทรัพย์นี้ รวม family ที่ซ่อน `N` ไม่ได้นับส่วนนี้ |
+| `JOBS_PENDING` | `jobs` | family มีงานที่ยังไม่เสร็จ จึงยังไม่อยู่ใน `n_trials_now` |
+| `SENSITIVITY_COUNTED` | ตามข้อ 4.2 | เริ่มใช้พร้อม sensitivity (#24 ส่วน 24B2) |
+| `DATA_CHANGED`, `DATA_NOT_COMPARED` | ว่าง | 04 ข้อ 5 |
 
 | HTTP | code |
 |---|---|
@@ -136,11 +157,13 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 |---|---|---|---|
 | GET | `/strategies` | D O | รายชื่อ พารามิเตอร์ และขอบเขต |
 | GET | `/families` | D O | รายการพร้อมจำนวน trial ไม่รวมที่ซ่อน |
-| POST | `/families` | D O | สร้างสมมติฐาน |
+| POST | `/families` | D O | 201 สร้างสมมติฐาน |
+| PUT | `/families/{id}/external-trials` | D O | ตั้งยอดรวมใหม่ เท่าเดิมได้ `200` น้อยกว่าเดิมได้ `422` |
+| POST | `/families/{id}/hide` | O | ซ่อนจากรายการ ไม่ลบ trial และยังเปิดด้วย `id` ได้ รันใน family ที่ซ่อนได้ `409` |
 | GET | `/backtests?family_id=` | D O | รายการย่อ ใหม่สุดก่อน ไม่ส่ง `equity` |
 | POST | `/backtests` | D O | 202 job |
 | POST | `/backtests/preview` | D O | ตอบทันที ไม่เขียนข้อมูลและไม่สร้างงาน (ข้อ 5) |
-| GET | `/backtests/{id}` | D O | |
+| GET | `/backtests/{id}` | D O | ค่าสรุป, Sharpe ของทุกชุด และ `equity` ของกลยุทธ์กับ buy & hold ไม่เกิน 600 จุด ไม่มีรายการซื้อขายเพราะมีราคา |
 | POST | `/backtests/{id}/walk-forward` | D O | 202 job (07 ข้อ 5.1) |
 | POST | `/backtests/{id}/sensitivity` | D O | 202 job (07 ข้อ 5.2) |
 | POST | `/backtests/{id}/audit` | D O | 202 job |
@@ -154,9 +177,11 @@ endpoint ทยอยเปิดตามเฟส เฟส 1 มีเท่�
 | GET | `/sharpe?scope=&window=&rf_annual=` | D O | F-15 |
 | POST | `/tradecheck` | D O | multipart ตอบทันที |
 | GET | `/jobs/{id}` | D O | เห็นเฉพาะงานของตัวเอง |
-| DELETE | `/jobs/{id}` | D O | ยกเลิก |
+| DELETE | `/jobs/{id}` | D O | ยกเลิกงานที่รอหรือกำลังทำ ไม่เก็บผลและไม่นับ trial งานที่จบแล้วได้ `409` รวม family ของเดโม |
 
-งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ
+งานที่สำเร็จคืน `resource_id` ใน `GET /jobs/{id}` ใช้เรียก `/backtests/{id}` หรือ `/audits/{id}` ต่อ `error_code` ของงานที่ล้มเหลวใช้รหัสในข้อ 2
+
+`freshness` ของผลที่เก็บไว้ (`/backtests/{id}`) เป็น `eod` หรือ `simulated` เสมอ เพราะเป็นผลของช่วงวันของมันเอง ข้อมูลที่เปลี่ยนไปบอกด้วย `DATA_CHANGED` ส่วน preview และ `POST /backtests` ใช้กฎ `stale` ตามปกติ รายการ `/backtests` มี `as_of` และ `freshness` เป็น `null` เพราะแต่ละ run มี `end` ของตัวเอง buy & hold ที่ใช้เทียบไม่นับเป็น trial
 
 **เดโม:** เก็บทุกอย่างใน `jobs` เท่านั้น ไม่เขียน `backtest_runs`, `trials`, `audit_reports` หรือ `strategy_families`
 - `id` ของ family, backtest และ audit คือ `jobs.id` และ `resource_id` เท่ากับ `job_id`
@@ -218,7 +243,8 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 
 | Endpoint | ฟิลด์ (**หนา** = บังคับ) |
 |---|---|
-| `POST /families` | **`name`** 1–100 ตัวอักษร, **`hypothesis`** 1–1,000 ตัวอักษร, `external_trials` จำนวนเต็ม ≥ 0 เริ่มต้น 0 |
+| `POST /families` | **`name`** 1–100 ตัวอักษร, **`hypothesis`** 1–1,000 ตัวอักษร, `external_trials` จำนวนเต็ม 0–1,000,000 เริ่มต้น 0 |
+| `PUT /families/{id}/external-trials` | **`external_trials`** ยอดรวมใหม่ |
 | `POST /backtests` | **`family_id`**, **`strategy`**, **`instrument_id`**, **`params`**, `grid` เริ่มต้นไม่มี, `start` และ `end` (ค่าเริ่มต้นอยู่ใต้ตาราง), `costs` เริ่มต้นตามตลาด (07 ข้อ 2) ค่าละ 0–500 bps, `rf`, `seed` |
 | `POST /backtests/preview` | เหมือน `POST /backtests` ทุกฟิลด์ |
 | `POST /backtests/{id}/walk-forward` | ไม่มี |
@@ -226,6 +252,8 @@ API ไม่รับชื่อโมเดล, key, system prompt หรื�
 | `POST /backtests/{id}/audit` | `paths` 1,000–10,000 เริ่มต้น 10,000 (`hosted` 2,000), `seed` |
 
 `grid` ต้องใช้ชื่อพารามิเตอร์ของกลยุทธ์นั้น ค่านอกช่วง ผิดชนิด หรือชื่อผิดตอบ `422 VALIDATION` พร้อมบอกจุดที่ผิด พารามิเตอร์ที่ไม่อยู่ใน `grid` ใช้ค่าจาก `params` ตัดเฉพาะชุดที่ผิดเงื่อนไขร่วม เช่น `fast ≥ slow` และแจ้งจำนวนใน `warnings` ชุดที่ซ้ำกันนับครั้งเดียว ถ้าชุดในคำขอมาจาก sensitivity ให้คืน warning `SENSITIVITY_COUNTED` พร้อมจำนวน trial ที่เพิ่ม (04 ข้อ 5) และหน้าเว็บต้องบอกจำนวนนี้ก่อนกดรันด้วย `POST /backtests/preview`
+
+**ปรับช่วงวันก่อนเสมอ:** `start` และ `end` ที่ส่งมาปรับเข้าหาวันที่มีราคาจริงในช่วงนั้น แล้วเตือน `WINDOW_ADJUSTED` พร้อมวันที่ขอและวันที่ใช้ ทำก่อนคิด `config_hash`, เพดานจำนวนวัน และ `WINDOW_MISMATCH` ช่วงที่ให้ราคาชุดเดียวกันจึงเป็น trial เดียวกัน ช่วงที่มีวันซื้อขายไม่ถึง 2 วันตอบ `422 INSUFFICIENT_DATA`
 
 **ช่วงวันเริ่มต้นของ backtest:** ถ้า family มี run ของสินทรัพย์นั้นแล้ว ใช้ `start` และ `end` ของ run ล่าสุดของสินทรัพย์นั้นใน family ไม่เช่นนั้นใช้ 1,260 วันล่าสุด เพราะ permutation, PBO และ walk-forward เทียบเฉพาะ config ที่ช่วงวันตรงกัน (07 ข้อ 4) ถ้าช่วงเลื่อนไปทุกวัน กลุ่มจะแตกและ G5 จะผ่านง่ายเกินจริง
 - ส่งช่วงที่ไม่ตรงกับ run ล่าสุดนั้นได้ แต่ได้ warning `WINDOW_MISMATCH`
@@ -305,6 +333,9 @@ POST /api/v1/backtests
 - `rf_source`: `request`, `env` (`RF_THB_ANNUAL`), `series` หรือ `demo`
 - ไม่มี rf ของ THB: ตอบ `200` โดย `rf` และ `rf_source` เป็น `null` และ `blocking` เป็น `["RF_REQUIRED"]` หน้าเว็บจึงปิดปุ่มรันได้ ความผิดพลาดอื่นตอบเหมือน `POST /backtests`
 - `configs` คือจำนวนชุดที่ไม่ซ้ำหลังตัดชุดผิดเงื่อนไข, `trials_to_add` นับเฉพาะ `config_hash` ที่ยังไม่อยู่ใน family และรวม `trials_from_sensitivity` (เพื่อนบ้าน ไม่รวมชุดที่ขอเอง) แล้ว
+- ไม่มี rf: `trials_to_add` และ `trials_from_sensitivity` เป็น `null` ด้วย เพราะไม่มี `config_hash` ให้นับ
+- `n_trials_now` นับเฉพาะงานที่เสร็จแล้ว ถ้ามีงานค้างเตือน `JOBS_PENDING`
+- `trials_from_sensitivity` เป็น 0 เสมอจนกว่า sensitivity มี (#24 ส่วน 24B2)
 - warning ใน `meta.warnings` เหมือนตอนรันจริง
 
 ## 6. ตัวอย่าง: audit
