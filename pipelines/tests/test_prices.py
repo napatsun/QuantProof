@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app.db.days import finished_sessions, last_finished_day
 from sqlalchemy import Engine, create_engine, make_url, text
 
 from pipelines.cli import main
 from pipelines.jobs import cli, prices, trial
-from pipelines.jobs._days import finished_sessions, last_finished_day
 from pipelines.jobs._report import WARNING, Report
 from pipelines.jobs._runs import JobError, one_at_a_time
 from pipelines.jobs.prices import ingest_btc, ingest_prices

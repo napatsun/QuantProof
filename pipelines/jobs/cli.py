@@ -9,12 +9,12 @@ from functools import partial
 from pathlib import Path
 
 from app.db.approvals import add_missing, read
+from app.db.days import finished_sessions
 from app.db.engine import get_engine
 from sqlalchemy import Connection, text
 
 from pipelines.jobs import covers, names, shares, trial
 from pipelines.jobs import purge as purging
-from pipelines.jobs._days import finished_sessions
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import (
     ERRORS,

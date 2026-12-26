@@ -1,14 +1,17 @@
 """`qts demo build` on a real Postgres (spec 03, section 10)."""
 
+import shutil
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import fields, replace
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
 from app.db.engine import get_engine
+from app.db.indicators import returns
 from app.db.market import read_market
 from app.db.write import InvalidValueError
 from quanttouchstone.provenance import data_hash
@@ -26,7 +29,7 @@ SERIAL = {"corporate_events", "news_items"}  # nothing refers to the ids of thes
 
 
 def content(engine: Engine, *, ids: bool = True) -> dict[str, set[str]]:
-    """Every row of the nine tables as text. Without `ids`, the ones that nothing refers to."""
+    """Every row of the demo tables as text. Without `ids`, the ones that nothing refers to."""
 
     def row(name: str) -> str:
         if name == "prices_daily":
@@ -38,6 +41,12 @@ def content(engine: Engine, *, ids: bool = True) -> dict[str, set[str]]:
             name: set(connection.execute(text(f"SELECT {row(name)} FROM {name} t")).scalars())
             for name in TABLE_NAMES
         }
+
+
+def sizes(data: DemoData) -> dict[str, int]:
+    """How many rows each table must have."""
+    found = {name: len(getattr(data, name)) for name in TABLE_NAMES if hasattr(data, name)}
+    return found | {"indicators_latest": len(data.instruments)}
 
 
 def runs(engine: Engine) -> list[Any]:
@@ -67,6 +76,8 @@ def add_real_data(engine: Engine) -> None:
             SELECT id, '2026-09-30', 'sec_edgar' FROM instruments WHERE NOT is_demo;
         INSERT INTO valuations_latest (instrument_id, as_of)
             SELECT id, '2026-12-18' FROM instruments WHERE NOT is_demo;
+        INSERT INTO indicators_latest (instrument_id, as_of)
+            SELECT id, '2026-12-18' FROM instruments WHERE NOT is_demo;
         INSERT INTO corporate_events (instrument_id, type, event_date, source)
             SELECT id, 'earnings', '2020-01-01', 'finnhub' FROM instruments WHERE NOT is_demo;
         INSERT INTO sentiment_daily (kind, date, score) VALUES ('qts_us', '2026-12-18', 1);
@@ -89,9 +100,8 @@ def without_dm60(seed: int) -> DemoData:
 
 
 def test_complete_and_recorded(demo_database: Engine) -> None:
-    data = build_demo_data(42)
     rows = {name: len(values) for name, values in content(demo_database).items()}
-    assert rows == {name: len(getattr(data, name)) for name in TABLE_NAMES}
+    assert rows == sizes(build_demo_data(42))
     (run,) = runs(demo_database)
     assert (run.is_demo, run.job, run.status) == (True, "demo_build", "succeeded")
     assert run.provider == demo.provider(42)
@@ -112,6 +122,49 @@ def test_the_columns_of_reports(demo_database: Engine) -> None:
         same, rows, accessions, caps = connection.execute(text(command)).one()
     assert (same, accessions, caps) == (rows, 0, rows)
     assert rows > 0
+
+
+def test_the_indicators_use_the_formulas_of_the_real_data(demo_database: Engine) -> None:
+    prices = build_demo_data(42).prices_daily
+    with demo_database.connect() as connection:
+        query = "SELECT symbol, t.* FROM indicators_latest t JOIN instruments ON id = instrument_id"
+        rows = connection.execute(text(query)).mappings().all()
+    assert len(rows) == 65
+    for row in rows:
+        own = prices[prices["symbol"] == row["symbol"]].sort_values("date")
+        days, closes = [day.date() for day in own["date"]], own["close"].tolist()
+        assert row["as_of"] == days[-1]
+        assert row["sources"] == ["synthetic"]
+        expected = returns(days, closes, days[-2])  # no day is missing in the demo
+        assert None not in expected.values()
+        assert {name: row[name] for name in expected} == expected
+        assert None not in (row["ema50"], row["ema100"], row["ema200"], row["rsi14"])
+        # These two have no volume.
+        assert (row["vol_ratio20"] is None) == (row["symbol"] in ("DMIDX", "DMBOND"))
+
+
+def test_an_empty_ratio_has_its_reason(demo_database: Engine) -> None:
+    query = "SELECT count(*) FROM valuations_latest WHERE pe_ttm IS NULL AND notes = :note"
+    with demo_database.connect() as connection:
+        note = '{"pe_ttm": {"empty": "EPS_NOT_POSITIVE"}}'
+        assert connection.execute(text(query), {"note": note}).scalar_one() == 9
+
+
+@pytest.mark.parametrize("changed", ["_load.py", "indicators.py"])
+def test_a_changed_formula_builds_the_demo_again(
+    demo_database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    """The returns are not in the folder of the loader, but they count too."""
+    folder = tmp_path / "demo"
+    shutil.copytree(Path(demo.__file__).parent, folder)
+    formulas = [Path(shutil.copy(path, tmp_path)) for path in demo.FORMULAS]
+    assert demo.loader_version(folder, formulas) == demo.LOADER_VERSION
+    assert not build_demo(demo_database, 42, if_needed=True).built
+
+    (place,) = tmp_path.rglob(changed)
+    place.write_text(place.read_text() + "# another formula\n")
+    monkeypatch.setattr(demo, "LOADER_VERSION", demo.loader_version(folder, formulas))
+    assert build_demo(demo_database, 42, if_needed=True).built
 
 
 def test_data_hash_is_the_one_in_memory(demo_database: Engine) -> None:
@@ -144,10 +197,7 @@ def test_seed_42_7_42(demo_database: Engine) -> None:
     second = content(demo_database, ids=False)
     assert second["prices_daily"] != first["prices_daily"]
     assert second["instruments"] == first["instruments"]  # with the ids
-    data = build_demo_data(7)
-    assert {n: len(v) - 1 for n, v in second.items()} == {
-        name: len(getattr(data, name)) for name in TABLE_NAMES
-    }
+    assert {n: len(v) - 1 for n, v in second.items()} == sizes(build_demo_data(7))
 
     assert build_demo(demo_database, 42, if_needed=True).built
     assert content(demo_database, ids=False) == first
@@ -165,6 +215,7 @@ def is_real(name: str, row: str) -> bool:
         "prices_daily": "alpaca",
         "fundamentals": "sec_edgar",
         "valuations_latest": '"sources": []',
+        "indicators_latest": '"sources": []',
         "corporate_events": "finnhub",
         "sentiment_daily": '"is_demo": false',
         "news_items": "finnhub",
@@ -182,7 +233,7 @@ def test_instrument_leaves_and_returns(demo_database: Engine) -> None:
     build_demo(demo_database, 42, make=without_dm60)
     with demo_database.connect() as connection:
         assert connection.execute(query).one() == (instrument_id, False)
-        for name in TABLE_NAMES[2:7]:
+        for name in TABLE_NAMES[2:8]:
             left = f"SELECT count(*) FROM {name} WHERE instrument_id = {instrument_id}"
             assert connection.execute(text(left)).scalar_one() == 0, name
     assert not build_demo(demo_database, 42, if_needed=True).built  # and that one is complete
@@ -224,7 +275,7 @@ def nan_price(data: DemoData) -> DemoData:
 
 
 def bad_score(data: DemoData) -> DemoData:
-    """Refused by Postgres in the eighth of the nine tables."""
+    """Refused by Postgres near the end."""
     return replace(data, sentiment_daily=data.sentiment_daily.assign(score=101.5))
 
 
@@ -326,7 +377,7 @@ def test_real_row_with_a_demo_key_stops_the_build(database: Engine) -> None:
 
 def test_loader_knows_every_table() -> None:
     names = {field.name for field in fields(DemoData)} - {"high_volatility"}
-    assert names == set(TABLE_NAMES)
+    assert names | {"indicators_latest"} == set(TABLE_NAMES)
 
 
 def test_command(
@@ -343,7 +394,7 @@ def test_command(
 
     use(database.url.render_as_string(hide_password=False))
     assert main(command) == 0
-    assert "demo data built: 104,806 rows up to 2026-12-18" in capsys.readouterr().out
+    assert "demo data built: 104,871 rows up to 2026-12-18" in capsys.readouterr().out
     assert main(command) == 0
     assert "already complete, skipped" in capsys.readouterr().out
     execute(database, "DROP TABLE valuations_latest")

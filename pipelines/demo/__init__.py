@@ -1,14 +1,16 @@
 """Loads the demo data into the database (spec 03, section 10).
 
-The version of this folder is part of what `--if-needed` compares, so a change here builds the
-demo again. Keep the code that writes demo data in this folder.
+The version of this folder and of the formulas in FORMULAS is part of what `--if-needed` compares,
+so a change there builds the demo again. Keep the code that writes demo data in this folder.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
+from app.db import indicators
 from app.db.write import InvalidValueError
 from psycopg import Error as DatabaseError
 from quanttouchstone import provenance
@@ -25,7 +27,18 @@ ERRORS = (DemoError, InvalidValueError, DatabaseError, SQLAlchemyError)
 
 JOB = "demo_build"
 BUILD_LOCK = 21_000_002  # held by one demo build at a time
-LOADER_VERSION = provenance.code_version(Path(__file__).parent)
+FORMULAS = (Path(indicators.__file__),)
+"""Files outside of this folder that the demo is calculated with."""
+
+
+def loader_version(folder: Path, formulas: Iterable[Path]) -> str:
+    """The same for the same code on every machine, like `provenance.code_version`."""
+    parts = [provenance.code_version(folder).encode()]
+    parts += [path.read_bytes().replace(b"\r\n", b"\n") for path in formulas]
+    return sha256(b"".join(sha256(part).digest() for part in parts)).hexdigest()[:12]
+
+
+LOADER_VERSION = loader_version(Path(__file__).parent, FORMULAS)
 
 
 @dataclass(frozen=True)

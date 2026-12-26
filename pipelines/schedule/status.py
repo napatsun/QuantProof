@@ -7,10 +7,11 @@ from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any
 
+from app.db.sources import DAILY, WEEKLY, Facts, Source, is_late
 from sqlalchemy import Connection, text
 
 from pipelines.jobs.sec import count_waiting
-from pipelines.schedule.due import DAILY, WEEKLY, Facts, Source, is_late, read_facts
+from pipelines.schedule.due import read_facts
 
 type Say = Callable[[str], None]
 

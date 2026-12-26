@@ -11,12 +11,12 @@ from datetime import date, datetime, timedelta
 from itertools import batched, groupby
 from typing import Any
 
+from app.db.days import finished_sessions, last_finished_day
 from app.db.write import merge, stage, upsert
 from sqlalchemy import Connection, text
 
 from pipelines.jobs import _price_gaps as gaps
 from pipelines.jobs._bars import COLUMNS, KEY, clean, flags
-from pipelines.jobs._days import finished_sessions, last_finished_day
 from pipelines.jobs._dividend_gaps import find_gaps
 from pipelines.jobs._report import Report
 from pipelines.jobs._runs import FAILED, PARTIAL, JobError, Run, recorded
