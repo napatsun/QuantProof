@@ -16,7 +16,7 @@ from sqlalchemy import Connection, text
 
 from app.db.write import insert
 
-__all__ = ["DatabaseLedger", "config_from_json"]
+__all__ = ["DatabaseLedger", "config_from_json", "trial_from_row", "trial_row"]
 
 
 def config_from_json(content: Mapping[str, Any]) -> Config:
@@ -31,6 +31,25 @@ def config_from_json(content: Mapping[str, Any]) -> Config:
         costs=Costs(**content["costs"]),
         rf=rf["series"] if "series" in rf else rf["annual"],
         seed=content.get("seed"),
+    )
+
+
+def trial_row(trial: Trial) -> dict[str, Any]:
+    """The columns of `trials` that say what was tried. The demo keeps the same in its jobs."""
+    return {
+        "config": json.loads(trial.config.json),
+        "config_hash": trial.config.config_hash,
+        "data_hash": trial.data_hash,
+        "code_version": trial.code_version,
+        "sharpe_per_period": trial.sharpe_per_period,
+        "n_obs": trial.n_obs,
+    }
+
+
+def trial_from_row(row: Mapping[str, Any]) -> Trial:
+    config = _stored_config(row["config"], row["config_hash"])
+    return Trial(
+        config, row["data_hash"], row["code_version"], row["sharpe_per_period"], row["n_obs"]
     )
 
 
@@ -65,16 +84,7 @@ class DatabaseLedger:
                 self._connection,
                 "trials",
                 [
-                    {
-                        "family_id": self._family_id,
-                        "run_id": self._run_id,
-                        "config": json.loads(trial.config.json),
-                        "config_hash": trial.config.config_hash,
-                        "data_hash": trial.data_hash,
-                        "code_version": trial.code_version,
-                        "sharpe_per_period": trial.sharpe_per_period,
-                        "n_obs": trial.n_obs,
-                    }
+                    {"family_id": self._family_id, "run_id": self._run_id, **trial_row(trial)}
                     for trial in trials
                 ],
             )

@@ -396,7 +396,10 @@ def test_status_of_the_demo(demo: TestClient, mixed_database: Engine) -> None:
 def test_a_table_without_a_filter_cannot_be_read(mixed_database: Engine) -> None:
     with mixed_database.connect() as connection:
         reader = Reader(connection, is_demo=True)
-        for query in ("SELECT * FROM trials", "SELECT 1 FROM instruments JOIN public.jobs ON true"):
+        for query in (
+            "SELECT * FROM alerts",
+            "SELECT 1 FROM instruments JOIN public.users ON true",
+        ):
             with pytest.raises(ValueError, match="has no filter"):
                 reader.all(query)
         with pytest.raises(DBAPIError):  # and nothing can be written
@@ -407,33 +410,46 @@ def test_a_table_without_a_filter_cannot_be_read(mixed_database: Engine) -> None
     "query",
     [
         "SELECT p.* FROM instruments i, public.prices_daily p",
-        "SELECT j.* FROM instruments i, jobs j",
-        "SELECT * FROM/**/jobs",
-        "SELECT * FROM -- '\njobs",
-        'SELECT * FROM "jobs"',
+        "SELECT j.* FROM instruments i, users j",
+        "SELECT * FROM/**/users",
+        "SELECT * FROM -- '\nusers",
+        'SELECT * FROM "users"',
         "SELECT * FROM public . prices_daily",
-        "SELECT * FROM (jobs CROSS JOIN instruments)",
-        "SELECT * FROM (SELECT 1) a, jobs",
-        "SELECT * FROM instruments i JOIN prices_daily p ON i.order = 1, jobs",
-        "SELECT 1.FROM jobs",
-        "SELECT ''FROM jobs",
-        "SELECT 1 WHERE EXISTS (SELECT 1 FROM instruments, JOBS)",
-        "SELECT id FROM instruments UNION SELECT id FROM jobs",
-        "SELECT id FROM instruments UNION TABLE jobs",
+        "SELECT * FROM (users CROSS JOIN instruments)",
+        "SELECT * FROM (SELECT 1) a, users",
+        "SELECT * FROM instruments i JOIN prices_daily p ON i.order = 1, users",
+        "SELECT 1.FROM users",
+        "SELECT ''FROM users",
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM instruments, USERS)",
+        "SELECT id FROM instruments UNION SELECT id FROM users",
+        "SELECT id FROM instruments UNION TABLE users",
         "SELECT * FROM LATERAL (SELECT 1) a",
-        "SELECT * FROM query_to_xml('SELECT * FROM jobs', true, true, '')",
-        "SELECT 1; SELECT * FROM jobs",
-        "SELECT $$'$$ FROM jobs --'",
-        "SELECT E'\\'' FROM jobs --'",
+        "SELECT * FROM query_to_xml('SELECT * FROM users', true, true, '')",
+        "SELECT 1; SELECT * FROM users",
+        "SELECT $$'$$ FROM users --'",
+        "SELECT E'\\'' FROM users --'",
+        # Postgres reads a longer name here, so the list of tables goes on after it.
+        *(f"SELECT * FROM instruments where{one}x, users" for one in "\u00a0\u2003\ufeff"),
+        *(f"SELECT * FROM instruments{one}" for one in "\u00a0\u2003\ufeff\u0e01\x0b\x1c"),
+        # Functions that read what a text names.
+        "SELECT query_to_xml('SELECT * FROM users', true, true, '')",
+        "SELECT QUERY_TO_XML ('SELECT * FROM users', true, true, '')",
+        "SELECT table_to_xml('users', true, true, '')",
+        "SELECT pg_catalog.schema_to_xml('public', true, true, '')",
+        "SELECT ts_stat('SELECT x FROM users')",
+        "SELECT pg_read_file('x')",
+        "SELECT 1 FROM instruments WHERE id = some_function(id)",
         ", x AS (SELECT 1) SELECT 1",
         "SELECT 1) SELECT 1",
-        "TABLE jobs",
+        "TABLE users",
         "",
     ],
 )
 def test_other_ways_to_name_a_table_are_refused(query: str) -> None:
     """Without a connection: nothing may reach the database."""
-    with pytest.raises(ValueError, match=r"no filter|not allowed|must be a SELECT|not opened"):
+    with pytest.raises(
+        ValueError, match=r"no filter|not allowed|must be a SELECT|not opened|only ASCII"
+    ):
         Reader(MagicMock(), is_demo=True).all(query)
 
 
@@ -442,8 +458,16 @@ def test_usual_queries_are_accepted() -> None:
         "SELECT * FROM instruments i, Prices_Daily p WHERE i.id IN (1, 2) ORDER BY i.id, p.date",
         "SELECT 'it''s FROM jobs -- ok', a.n FROM (SELECT count(*) AS n FROM universes) a",
         "SELECT id FROM instruments UNION SELECT instrument_id FROM data_gaps",
+        "SELECT max(date) FILTER (WHERE id = ANY (:ids)) FROM prices_daily",
+        "SELECT id FROM instruments WHERE name_th = '\u0e01\u00a0query_to_xml(1)'",
     ):
         check_tables(query)
+
+
+EMPTY_FOR_THE_DEMO = {
+    *("data_gaps", "rates_daily", "strategy_families", "backtest_runs", "trials"),
+    "jobs",  # of nobody here: they are tested in test_jobs.py
+}
 
 
 @pytest.mark.parametrize("table", FILTERS)
@@ -455,4 +479,4 @@ def test_each_table_is_split_in_two(mixed_database: Engine, table: str) -> None:
             sizes.append(rows[0]["n"])
     with mixed_database.connect() as connection:
         assert sum(sizes) == connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
-    assert min(sizes) > 0 or (table == "data_gaps" and sizes == [0, 1])
+    assert min(sizes) > 0 or table in EMPTY_FOR_THE_DEMO

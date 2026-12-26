@@ -9,13 +9,13 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from numbers import Real
-from typing import Any
+from typing import Any, LiteralString
 
 from psycopg import Cursor
-from psycopg.sql import SQL, Composable, Composed, Identifier
+from psycopg.sql import SQL, Composable, Composed, Identifier, Placeholder
 from sqlalchemy import Connection
 
-__all__ = ["InvalidValueError", "insert", "merge", "stage", "upsert"]
+__all__ = ["InvalidValueError", "insert", "merge", "stage", "update", "upsert"]
 
 
 class InvalidValueError(ValueError):
@@ -41,6 +41,32 @@ def insert(connection: Connection, table: str, rows: Iterable[Mapping[str, Any]]
             Identifier(table), _names(columns), SQL(", ").join(SQL("%s") for _ in columns)
         ),
         values,
+    )
+    return cursor.rowcount
+
+
+def update(
+    connection: Connection,
+    table: str,
+    values: Mapping[str, Any],
+    where: LiteralString,
+    **arguments: Any,
+) -> int:
+    """Change the rows of `where`, which has %(name)s for each argument. Returns how many."""
+    cursor = _cursor(connection)
+    columns = list(values)
+    checked = _checked(table, columns, _kinds(cursor, table, columns), list(values.values()))
+    new = {f"new_{name}": value for name, value in zip(columns, checked, strict=True)}
+    cursor.execute(
+        SQL("UPDATE {} SET {} WHERE {}").format(
+            Identifier(table),
+            SQL(", ").join(
+                SQL("{} = {}").format(Identifier(name), Placeholder(f"new_{name}"))
+                for name in columns
+            ),
+            SQL(where),
+        ),
+        {**arguments, **new},
     )
     return cursor.rowcount
 
